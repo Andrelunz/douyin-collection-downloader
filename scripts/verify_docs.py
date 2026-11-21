@@ -38,6 +38,10 @@ ok("## 坑 节 ≤ 6 行（只留指针）", bool(m) and len(m.group(1).strip().
 
 ok("docs/README.md 存在", RD.exists())
 rd = RD.read_text(encoding="utf-8").replace("\r\n", "\n") if RD.exists() else ""
+# docs/ 下每个子目录都要在冷层地图里出现 —— 新建目录忘写地图会自己红。
+doc_dirs = sorted(p.name for p in (ROOT / "docs").iterdir() if p.is_dir())
+unmapped_dirs = [n for n in doc_dirs if f"{n}/" not in rd]
+ok(f"docs/ 下 {len(doc_dirs)} 个子目录都在冷层地图里", not unmapped_dirs, ", ".join(unmapped_dirs))
 ok("没有 pits-index.md", not (ROOT / "docs" / "pits-index.md").exists())
 ok("没有 checks-detail.md", not (ROOT / "docs" / "checks-detail.md").exists())
 
