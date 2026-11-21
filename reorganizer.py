@@ -9,6 +9,7 @@ from typing import Sequence
 from downloader_core import IMAGE_EXTENSIONS, StateStore, safe_name
 
 WORK_ID_PATTERN = re.compile(r"_(\d{19})(?:[_/.]|$)")
+SUBDIRS = ("视频", "图集", "作者")
 
 
 def extract_work_id(filename: str) -> str | None:
@@ -20,9 +21,7 @@ def extract_work_id(filename: str) -> str | None:
 def scan_local_files(root: Path) -> list[tuple[str, Path]]:
     """Scan video, album, and author files under root, return (work_id, path) pairs."""
     results: list[tuple[str, Path]] = []
-    video_dir = root / "视频"
-    album_dir = root / "图集"
-    author_dir = root / "作者"
+    video_dir, album_dir, author_dir = (root / name for name in SUBDIRS)
 
     for directory in (video_dir, album_dir):
         if not directory.is_dir():
@@ -63,7 +62,7 @@ def reorganize_by_author(
     """Group files by author, move authors with >2 works into 作者/<author>/ folders.
 
     Args:
-        output_root: The collection's output directory (e.g., 下载/好_xxx/).
+        output_root: The shared download directory (e.g., 下载/), same for every collection.
         work_author_map: Mapping from work_id to author nickname.
         state: StateStore to update paths after moving.
         collection_id: Collection identifier for state updates.
@@ -150,21 +149,17 @@ def reorganize_by_author(
 
         # Update state database for each affected work (always upsert, even if DB was cleaned)
         for work_id, moved_paths in moved_by_work.items():
-            row = state._connection.execute(
-                "SELECT kind, title FROM completed_works WHERE collection_id = ? AND work_id = ?",
-                (collection_id, work_id),
-            ).fetchone()
-            if row:
-                state.mark_complete(collection_id, work_id, row[0], row[1], moved_paths)
-            else:
-                # No prior record — insert so future runs won't re-download
-                state.mark_complete(
-                    collection_id,
-                    work_id,
-                    inferred_kind_by_work.get(work_id, "video"),
-                    work_id,
-                    moved_paths,
-                )
+            # Same files serve every collection now, so repoint all their records.
+            if state.update_files(work_id, moved_paths):
+                continue
+            # No prior record — insert so future runs won't re-download
+            state.mark_complete(
+                collection_id,
+                work_id,
+                inferred_kind_by_work.get(work_id, "video"),
+                work_id,
+                moved_paths,
+            )
 
         result[nickname] = unique_works
 
@@ -179,3 +174,75 @@ def reorganize_by_author(
                     pass
 
     return result
+
+
+def _prune_empty(directory: Path) -> None:
+    """Remove empty subdirectories bottom-up, then the directory itself if empty."""
+    for entry in sorted(directory.rglob("*"), reverse=True):
+        if entry.is_dir() and not any(entry.iterdir()):
+            try:
+                entry.rmdir()
+            except OSError:
+                pass
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+
+
+def merge_collection_dirs(
+    output_root: Path,
+    state: StateStore,
+    *,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Fold old per-collection folders (下载/<收藏夹名>_<id>/) into the shared root.
+
+    Identical duplicates (same work id, same bytes) are dropped, so a work that
+    lived in two collections ends up as one file. Different files keep both with
+    a counter suffix. State paths are repointed afterwards.
+    """
+    stats = {"folders": 0, "moved": 0, "duplicates": 0}
+    if not output_root.is_dir():
+        return stats
+    moved_map: dict[str, str] = {}
+
+    for old_dir in sorted(output_root.iterdir()):
+        if not old_dir.is_dir() or old_dir.name in SUBDIRS:
+            continue
+        if not any((old_dir / name).is_dir() for name in SUBDIRS):
+            continue
+        stats["folders"] += 1
+        for path in sorted(old_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            target = output_root / path.relative_to(old_dir)
+            if dry_run:
+                stats["moved"] += 1
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and target != path:
+                try:
+                    if filecmp.cmp(path, target, shallow=False):
+                        path.unlink()
+                        stats["duplicates"] += 1
+                        continue
+                except OSError:
+                    pass
+                stem, suffix, counter = target.stem, target.suffix, 1
+                while target.exists():
+                    target = target.with_name(f"{stem}_{counter}{suffix}")
+                    counter += 1
+            try:
+                path.replace(target)
+            except OSError:
+                continue
+            moved_map[str(path.resolve())] = str(target.resolve())
+            stats["moved"] += 1
+        if not dry_run:
+            _prune_empty(old_dir)
+
+    if not dry_run:
+        state.repoint_files(moved_map)
+    return stats
+

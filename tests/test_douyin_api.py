@@ -74,5 +74,33 @@ class DouyinApiTests(unittest.TestCase):
         self.assertEqual(len(page.urls), 1)
 
 
+    def test_should_stop_breaks_paging_before_has_more_ends(self):
+        def page_with(aweme_id, cursor, has_more=True):
+            return {
+                "aweme_list": [
+                    {
+                        "aweme_id": aweme_id,
+                        "desc": aweme_id,
+                        "video": {"play_addr": {"url_list": ["https://cdn/x"]}},
+                    }
+                ],
+                "has_more": has_more,
+                "cursor": cursor,
+            }
+
+        page = FakePage([page_with("1" * 19, 18), page_with("2" * 19, 36), page_with("3" * 19, 54, False)])
+        stopped = []
+
+        def should_stop(works):
+            stopped.append(len(works))
+            return len(works) >= 1
+
+        works, _ = fetch_collection_works(page, "id", page_delay=0, should_stop=should_stop)
+
+        self.assertEqual([w.work_id for w in works], ["1" * 19])
+        self.assertEqual(len(page.urls), 1, "should_stop 一到就该停，别再发请求")
+        self.assertEqual(stopped, [1])
+
+
 if __name__ == "__main__":
     unittest.main()

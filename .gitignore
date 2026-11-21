@@ -15,6 +15,10 @@ __pycache__/
 # Verification scratch data
 .smoke_download/
 
+# Electron / React 界面
+ui/node_modules/
+ui/dist/
+
 # Editors / OS
 .vscode/
 .idea/

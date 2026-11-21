@@ -167,6 +167,7 @@ def fetch_collection_works(
     max_pages: int = 500,
     max_works: int = 0,
     progress=None,
+    should_stop=None,
 ) -> tuple[list[Work], dict[str, str]]:
     works: list[Work | None] = []
     seen_ids: set[str] = set()
@@ -192,6 +193,8 @@ def fetch_collection_works(
         if progress:
             progress(page_number, len(seen_ids))
         if max_works and len(seen_ids) >= max_works:
+            break
+        if should_stop is not None and should_stop(works):
             break
         if not bool(data.get("has_more")):
             break

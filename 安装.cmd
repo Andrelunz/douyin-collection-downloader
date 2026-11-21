@@ -14,7 +14,7 @@ if errorlevel 1 goto :fail
 ".venv\Scripts\python.exe" -m unittest discover -s tests -q
 if errorlevel 1 goto :fail
 echo.
-echo 安装与测试完成。双击“下载指定收藏夹.cmd”即可使用。
+echo 安装与测试完成。接下来双击“安装界面.cmd”装界面，然后双击“启动界面.cmd”使用。
 pause
 exit /b 0
 :fail

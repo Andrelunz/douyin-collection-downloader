@@ -8,6 +8,7 @@ from pathlib import Path
 from downloader_core import StateStore, safe_name
 from reorganizer import (
     extract_work_id,
+    merge_collection_dirs,
     reorganize_by_author,
     scan_local_files,
 )
@@ -234,6 +235,116 @@ class ReorganizeByAuthorTests(unittest.TestCase):
         renamed = author_dir / f"{source.stem}_1{source.suffix}"
         self.assertTrue(renamed.exists())
         self.assertEqual(renamed.read_bytes(), b"v" * 2048)
+
+
+class MergeCollectionDirsTests(unittest.TestCase):
+    """旧版每个收藏夹一个子目录；合并成共用目录时不能丢文件、也不能留重复。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state = StateStore(self.root / "state.sqlite3")
+
+    def tearDown(self):
+        self.state.close()
+        try:
+            self.tmp.cleanup()
+        except OSError:
+            pass
+
+    def _old_dir(self, name: str) -> Path:
+        old = self.root / name
+        (old / "视频").mkdir(parents=True)
+        return old
+
+    def test_moves_files_out_of_old_collection_folders(self):
+        old_a = self._old_dir("示例收藏夹A_111")
+        old_b = self._old_dir("示例收藏夹B_222")
+        video_a = old_a / "视频" / "one_7111111111111111111.mp4"
+        video_b = old_b / "视频" / "two_7222222222222222222.mp4"
+        video_a.write_bytes(b"a" * 2048)
+        video_b.write_bytes(b"b" * 2048)
+
+        stats = merge_collection_dirs(self.root, self.state)
+
+        self.assertEqual(stats["folders"], 2)
+        self.assertEqual(stats["moved"], 2)
+        self.assertEqual(stats["duplicates"], 0)
+        self.assertTrue((self.root / "视频" / video_a.name).exists())
+        self.assertTrue((self.root / "视频" / video_b.name).exists())
+        self.assertFalse(old_a.exists(), "empty old folder should be pruned")
+        self.assertFalse(old_b.exists())
+
+    def test_identical_file_in_two_collections_is_kept_once(self):
+        old_a = self._old_dir("示例收藏夹A_111")
+        old_b = self._old_dir("示例收藏夹B_222")
+        name = "same_7333333333333333333.mp4"
+        (old_a / "视频" / name).write_bytes(b"same" * 1024)
+        (old_b / "视频" / name).write_bytes(b"same" * 1024)
+
+        stats = merge_collection_dirs(self.root, self.state)
+
+        self.assertEqual(stats["duplicates"], 1)
+        self.assertEqual(len(list((self.root / "视频").iterdir())), 1)
+        self.assertFalse(old_a.exists())
+        self.assertFalse(old_b.exists())
+
+    def test_different_file_with_same_name_is_renamed_not_overwritten(self):
+        old_a = self._old_dir("示例收藏夹A_111")
+        old_b = self._old_dir("示例收藏夹B_222")
+        name = "clash_7444444444444444444.mp4"
+        (old_a / "视频" / name).write_bytes(b"A" * 2048)
+        (old_b / "视频" / name).write_bytes(b"B" * 2048)
+
+        merge_collection_dirs(self.root, self.state)
+
+        names = sorted(p.name for p in (self.root / "视频").iterdir())
+        self.assertEqual(names, [name, "clash_7444444444444444444_1.mp4"])
+
+    def test_album_folder_is_merged_and_state_paths_repointed(self):
+        old_a = self._old_dir("示例收藏夹A_111")
+        album = old_a / "图集" / "pics_7555555555555555555"
+        album.mkdir(parents=True)
+        image = album / "001.jpg"
+        image.write_bytes(b"i" * 2048)
+        self.state.mark_complete("示例收藏夹A", "7555555555555555555", "album", "pics", [image])
+
+        merged = merge_collection_dirs(self.root, self.state)
+
+        self.assertEqual(merged["moved"], 1)
+        new_path = self.root / "图集" / "pics_7555555555555555555" / "001.jpg"
+        self.assertTrue(new_path.exists())
+        files = self.state.completed_files("7555555555555555555", 1024)
+        self.assertIsNotNone(files)
+        self.assertEqual([Path(p) for p in files], [new_path])
+
+    def test_state_path_is_fixed_even_when_file_name_lost_its_work_id(self):
+        # 太长的标题会被 safe_name 截断，文件名里可能不再有 19 位作品 ID。
+        old_a = self._old_dir("示例收藏夹A_111")
+        author_dir = old_a / "作者" / "某人"
+        author_dir.mkdir(parents=True)
+        image = author_dir / "很长的标题被截断之后_001.jpg"
+        image.write_bytes(b"i" * 2048)
+        self.state.mark_complete("示例收藏夹A", "7777777777777777777", "album", "t", [image])
+
+        merge_collection_dirs(self.root, self.state)
+
+        files = self.state.completed_files("7777777777777777777", 1024)
+        self.assertIsNotNone(files, "moved file should still count as downloaded")
+        self.assertEqual(
+            files,
+            [self.root / "作者" / "某人" / "很长的标题被截断之后_001.jpg"],
+        )
+
+    def test_shared_root_is_untouched_when_no_old_folders_exist(self):
+        (self.root / "视频").mkdir()
+        video = self.root / "视频" / "keep_7666666666666666666.mp4"
+        video.write_bytes(b"k" * 2048)
+
+        stats = merge_collection_dirs(self.root, self.state)
+
+        self.assertEqual(stats, {"folders": 0, "moved": 0, "duplicates": 0})
+        self.assertTrue(video.exists())
 
 
 if __name__ == "__main__":

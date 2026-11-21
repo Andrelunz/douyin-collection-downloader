@@ -184,9 +184,45 @@ class DeduplicationTests(unittest.TestCase):
             file_path.write_bytes(b"x" * 2048)
             state.mark_complete("collection-1", "8234567890123456789", "video", "work", [file_path])
 
-            self.assertTrue(state.is_complete("collection-1", "8234567890123456789", 1024))
+            self.assertIsNotNone(state.completed_files("8234567890123456789", 1024))
             file_path.unlink()
-            self.assertFalse(state.is_complete("collection-1", "8234567890123456789", 1024))
+            self.assertIsNone(state.completed_files("8234567890123456789", 1024))
+            state.close()
+
+    def test_work_downloaded_in_another_collection_counts_as_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = StateStore(root / "state.sqlite3")
+            file_path = root / "视频" / "shared.mp4"
+            file_path.parent.mkdir(parents=True)
+            file_path.write_bytes(b"x" * 2048)
+            state.mark_complete("collection-a", "7234567890123456789", "video", "shared", [file_path])
+
+            self.assertIsNotNone(state.completed_files("7234567890123456789", 1024))
+            state.link_work("collection-b", "7234567890123456789")
+            self.assertEqual(state.completed_count("collection-b"), 1)
+            # 登记到另一个收藏夹不该改变原完成时间
+            rows = state.list_completed("collection-b")
+            self.assertEqual(
+                rows[0]["completed_at"],
+                state.list_completed("collection-a")[0]["completed_at"],
+            )
+            state.close()
+
+    def test_has_record_is_cheap_and_ignores_deleted_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = StateStore(root / "state.sqlite3")
+            file_path = root / "视频" / "gone.mp4"
+            file_path.parent.mkdir(parents=True)
+            file_path.write_bytes(b"x" * 2048)
+            state.mark_complete("collection-a", "6234567890123456789", "video", "gone", [file_path])
+            file_path.unlink()
+
+            # 文件没了 completed_files 会重新下载，但翻页去重只问「记录在不在」
+            self.assertIsNone(state.completed_files("6234567890123456789", 1024))
+            self.assertTrue(state.has_record("6234567890123456789"))
+            self.assertFalse(state.has_record("6234567890123456700"))
             state.close()
 
     def test_completed_work_is_retried_when_expected_asset_count_grows(self):
@@ -204,23 +240,43 @@ class DeduplicationTests(unittest.TestCase):
                 [image],
             )
 
-            self.assertTrue(
-                state.is_complete(
-                    "collection-1",
-                    "9234567890123456789",
-                    1024,
-                    expected_files=1,
-                )
+            self.assertIsNotNone(
+                state.completed_files("9234567890123456789", 1024, expected_files=1)
             )
-            self.assertFalse(
-                state.is_complete(
-                    "collection-1",
-                    "9234567890123456789",
-                    1024,
-                    expected_files=2,
-                )
+            self.assertIsNone(
+                state.completed_files("9234567890123456789", 1024, expected_files=2)
             )
             state.close()
+
+
+class StateStoreListingTests(unittest.TestCase):
+    def test_list_completed_returns_saved_files_newest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = StateStore(root / "state.sqlite3")
+            older = root / "视频" / "a.mp4"
+            newer = root / "视频" / "b.mp4"
+            older.parent.mkdir(parents=True)
+            older.write_bytes(b"x" * 2048)
+            newer.write_bytes(b"y" * 2048)
+            state.mark_complete("c1", "1111111111111111111", "video", "older", [older])
+            state.mark_complete("c1", "2222222222222222222", "album", "newer", [newer])
+            state._connection.execute("UPDATE completed_works SET completed_at = 100")
+            state._connection.commit()
+            state._connection.execute(
+                "UPDATE completed_works SET completed_at = 200 WHERE work_id = '2222222222222222222'"
+            )
+            state._connection.commit()
+
+            rows = state.list_completed("c1")
+            other = state.list_completed("c2")
+            state.close()
+
+        self.assertEqual([row["work_id"] for row in rows], ["2222222222222222222", "1111111111111111111"])
+        self.assertEqual(rows[0]["kind"], "album")
+        self.assertEqual(rows[0]["files"], [str(newer.resolve())])
+        self.assertEqual(rows[0]["completed_at"], 200)
+        self.assertEqual(other, [])
 
 
 class CollectionSelectionTests(unittest.TestCase):

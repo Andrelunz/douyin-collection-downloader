@@ -1,11 +1,11 @@
-# douyin-downloader（抖音收藏夹批量下载器）
+﻿# douyin-downloader（抖音收藏夹批量下载器）
 
 Python 3.11 后端 + Electron/React/Tailwind 界面。界面是独立窗口，所有活都由 Python 干：
 Electron 主进程拉起 `server.py`（本地 HTTP），React 前端 fetch 它。
 
 ## 判据（改完就跑）
 
-**唯一入口：`scripts\check.ps1`**（三条都跑，任何一条失败 exit 1）。
+**唯一入口：`scripts\check.ps1`**（四条都跑，任何一条失败 exit 1）。
 
 ```bat
 scripts\check.ps1
@@ -14,6 +14,7 @@ scripts\check.ps1
 它内部跑：
 
 ```bat
+.venv\Scripts\python.exe scripts\verify_docs.py                     :: 文档自己的断言（热层 <200 行 / 坑索引↔pits / 链接）
 .venv\Scripts\python.exe -m unittest discover -s tests -q     :: 57 项，必须 OK
 .venv\Scripts\python.exe server.py --self-check               :: 不开端口的数据层冒烟
 cd ui && npm run build                                        :: 前端能编译，产物在 ui/dist
@@ -65,43 +66,8 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，`check.ps1` 按�
 
 ## 坑
 
-1. **Electron 主进程不能用 ESM 命名导入**：`import { app } from "electron"` 报
-   `SyntaxError: The requested module 'electron' does not provide an export named 'BrowserWindow'`
-   （解析到 npm 的 CJS shim）。主进程只能是 `main.cjs` + `require("electron")`。
-2. **`ELECTRON_RUN_AS_NODE=1` 会让 electron.exe 退化成 node**：窗口起不来，报
-   `Cannot read properties of undefined (reading 'whenReady')`。这个变量会从宿主环境继承，
-   启动前清掉；`启动界面.cmd` 里已经有 `set "ELECTRON_RUN_AS_NODE="`。
-3. **npm 11 的 install-scripts 闸门会跳过 electron 的 postinstall**：装完没有
-   `ui\node_modules\electron\dist\electron.exe`。补装：`cd ui && node node_modules\electron\install.js`
-   （必要时空 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`）。`安装界面.cmd` 已带这步。
-4. **不要用 SetCursorPos/mouse_event 点界面验证**：PowerShell 是 DPI 不感知进程，
-   虚拟化后的窗口坐标和物理像素对不上，点不到按钮（会误判成「点不动」）。
-   要验交互就 `--remote-debugging-port=9333` + DrissionPage 连 `127.0.0.1:9333`，
-   用 JS 找 `button` 点它。截图仍可用 `GetWindowRect` + `CopyFromScreen`。
-5. **测试里的 sqlite 临时目录要用 `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`**：
-   Windows 上文件句柄没释放，否则 rmtree 报 `WinError 32`。
-6. **`.cmd` 必须是 UTF-8 无 BOM + CRLF**：LF 会让 cmd 报
-   `'not' is not recognized as an internal or external command`。
-7. **翻页停止的连击判定要按作品 ID 去重**（`_known_streak_stopper` 用 `seen` 集合）：
-   `fetch_collection_works` 传进来的是**累积**列表，只记「上一个」会每页重数一遍，第二页就误停。
-8. **`electron.exe <路径>` 的路径必须是 `ui`**（含 `package.json` 的那层），传项目根会弹
-   `Unable to find Electron app at ...`。参数顺序是 `electron.exe ui --remote-debugging-port=9333`。
-9. **CDP 端口没真开时 DrissionPage 会自己另起一个 Chrome**：拿到的 `title` 是「新标签页」、
-   `chrome://newtab/`，看着像连上了其实连的是别的浏览器。先确认 electron 带 `--remote-debugging-port`
-   启动且窗口有标题，再判断页面元素。
-10. **别用 `Get-Content -Raw | Set-Content` 改源码**：PowerShell 5.1 按 GBK 读 UTF-8 文件，
-    写回时中文全成乱码、还可能吃掉换行造成语法错误（本仓 `ui/src/Library.tsx` 被这么毁过一次）。
-    改源码用编辑器/edit 工具，或用 Python 显式 `encoding="utf-8"`。
-11. **`content-visibility: auto` 和 IntersectionObserver 互斥**：屏幕外被跳过的内容不会触发 IO
-    回调，封面永远停在加载态。要懒加载就只靠 IO，别叠 content-visibility。
-12. **虚拟滚动的卡片高度必须由容器写死**（每行一个 `height: cardH` 的 flex 容器、卡片 `h-full`）：
-    让内容撑高会把文字顶到下一行去。标题 `line-clamp-2` + 一行 meta 需要 `TEXT_H = 68`。
-13. **缩略图请求要延时再发**：快速滑动时卡片成片挂上又卸掉，全发出去会把主进程队列堵死，
-    整屏一直停在占位图。`Cover` 里 IO 命中后等 150ms（卸载就 `clearTimeout`）才取，配合磁盘缓存才顺。
-14. **量滚动是否流畅**：`electron.exe ui --remote-debugging-port=9444`（别用 9333，可能被别的 Chrome 占着），
-    然后 CDP 连 `127.0.0.1:9444`，点「资料库」→「作者」，用
-    `requestAnimationFrame` 连续 `scrollTop += 90` 跑 120 帧统计耗时。判据：稳定态平均 <8ms/帧、
-    单帧最差 <20ms；卡片数应只有几十个（虚拟滚动生效）。
+索引在 [docs/README.md](docs/README.md) §七（14 条，症状 → 坑号）；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
+新增坑：先写 pits 文件，再去 README 表加一行；**不要写回本文件**。
 
 ## 待办
 

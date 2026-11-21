@@ -316,29 +316,107 @@ class StateStore:
         with self._lock:
             self._connection.close()
 
-    def is_complete(
+    def completed_files(
         self,
-        collection_id: str,
         work_id: str,
         minimum_bytes: int,
         expected_files: int | None = None,
-    ) -> bool:
+    ) -> list[Path] | None:
+        """Return the finished files for a work, from any collection, or None.
+
+        All collections share one output folder, so the same work is the same
+        file set whichever collection reached it first — dedup by work_id alone.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT files_json FROM completed_works WHERE work_id = ?"
+                " ORDER BY completed_at DESC",
+                (work_id,),
+            ).fetchall()
+        for (files_json,) in rows:
+            try:
+                files = [Path(value) for value in json.loads(files_json)]
+                if expected_files is not None and len(files) != expected_files:
+                    continue
+                if files and all(
+                    path.is_file() and path.stat().st_size >= minimum_bytes
+                    for path in files
+                ):
+                    return files
+            except (json.JSONDecodeError, OSError, TypeError):
+                continue
+        return None
+
+    def has_record(self, work_id: str) -> bool:
+        """Cheap "did we ever finish this work?" — no disk check, for scan loops."""
         with self._lock:
             row = self._connection.execute(
-                "SELECT files_json FROM completed_works WHERE collection_id = ? AND work_id = ?",
-                (collection_id, work_id),
+                "SELECT 1 FROM completed_works WHERE work_id = ? LIMIT 1", (work_id,)
             ).fetchone()
-        if not row:
-            return False
-        try:
-            files = [Path(value) for value in json.loads(row[0])]
-            if expected_files is not None and len(files) != expected_files:
-                return False
-            return bool(files) and all(
-                path.is_file() and path.stat().st_size >= minimum_bytes for path in files
+        return row is not None
+
+    def link_work(self, collection_id: str, work_id: str) -> None:
+        """Register an already-downloaded work under this collection too.
+
+        Keeps the original completion time so the "已下载作品" list stays ordered
+        by when the file actually landed.
+        """
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT kind, title, files_json, completed_at FROM completed_works"
+                " WHERE work_id = ? ORDER BY completed_at DESC LIMIT 1",
+                (work_id,),
+            ).fetchone()
+            if row is None:
+                return
+            self._connection.execute(
+                "INSERT OR IGNORE INTO completed_works"
+                " (collection_id, work_id, kind, title, files_json, completed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (collection_id, work_id, *row),
             )
-        except (json.JSONDecodeError, OSError, TypeError):
-            return False
+            self._connection.commit()
+
+    def update_files(self, work_id: str, files: Sequence[Path]) -> int:
+        """Point every collection's record of this work at the files' new paths."""
+        payload = json.dumps([str(path.resolve()) for path in files], ensure_ascii=False)
+        with self._lock:
+            cursor = self._connection.execute(
+                "UPDATE completed_works SET files_json = ? WHERE work_id = ?",
+                (payload, work_id),
+            )
+            self._connection.commit()
+        return cursor.rowcount
+
+    def repoint_files(self, mapping: dict[str, str]) -> int:
+        """Rewrite recorded paths after files on disk moved (old path -> new path).
+
+        Works even when the file name no longer carries the work ID, which is what
+        happens to titles truncated by ``safe_name``.
+        """
+        if not mapping:
+            return 0
+        changed = 0
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT rowid, files_json FROM completed_works"
+            ).fetchall()
+            for rowid, files_json in rows:
+                try:
+                    files = json.loads(files_json)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(files, list):
+                    continue
+                updated = [mapping.get(value, value) for value in files]
+                if updated != files:
+                    self._connection.execute(
+                        "UPDATE completed_works SET files_json = ? WHERE rowid = ?",
+                        (json.dumps(updated, ensure_ascii=False), rowid),
+                    )
+                    changed += 1
+            self._connection.commit()
+        return changed
 
     def mark_complete(
         self,
@@ -373,6 +451,62 @@ class StateStore:
             ).fetchone()
         return int(row[0]) if row else 0
 
+    def list_completed(self, collection_id: str) -> list[dict]:
+        """Return completed works for one collection, newest first."""
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT work_id, kind, title, files_json, completed_at
+                FROM completed_works WHERE collection_id = ?
+                ORDER BY completed_at DESC, title
+                """,
+                (collection_id,),
+            ).fetchall()
+        result: list[dict] = []
+        for work_id, kind, title, files_json, completed_at in rows:
+            try:
+                files = [str(value) for value in json.loads(files_json)]
+            except (json.JSONDecodeError, TypeError):
+                files = []
+            result.append(
+                {
+                    "work_id": work_id,
+                    "kind": kind,
+                    "title": title,
+                    "files": files,
+                    "completed_at": int(completed_at),
+                }
+            )
+        return result
+
+    def list_all_completed(self) -> list[dict]:
+        """Every downloaded work once, across all collections, newest first."""
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT work_id, kind, title, files_json, MAX(completed_at)
+                FROM completed_works
+                GROUP BY work_id
+                ORDER BY MAX(completed_at) DESC, title
+                """
+            ).fetchall()
+        result: list[dict] = []
+        for work_id, kind, title, files_json, completed_at in rows:
+            try:
+                files = [str(value) for value in json.loads(files_json)]
+            except (json.JSONDecodeError, TypeError):
+                files = []
+            result.append(
+                {
+                    "work_id": work_id,
+                    "kind": kind,
+                    "title": title,
+                    "files": files,
+                    "completed_at": int(completed_at),
+                }
+            )
+        return result
+
     def save_authors(self, collection_id: str, author_map: dict[str, str]) -> None:
         """Persist work_id → author_name mapping, merging across sessions."""
         with self._lock:
@@ -388,5 +522,13 @@ class StateStore:
             rows = self._connection.execute(
                 "SELECT work_id, author FROM work_authors WHERE collection_id = ?",
                 (collection_id,),
+            ).fetchall()
+        return {row[0]: row[1] for row in rows}
+
+    def author_map_all(self) -> dict[str, str]:
+        """Merged {work_id: author_name} across every collection (one shared folder)."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT work_id, author FROM work_authors ORDER BY rowid"
             ).fetchall()
         return {row[0]: row[1] for row in rows}

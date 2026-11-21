@@ -21,7 +21,7 @@ from downloader_core import (
     safe_name,
     select_collection,
 )
-from reorganizer import reorganize_by_author
+from reorganizer import merge_collection_dirs, reorganize_by_author
 
 APP_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = APP_DIR / "browser_data"
@@ -186,66 +186,114 @@ def run_downloads(
     dry_run: bool,
     author_map: dict[str, str] | None = None,
     skip_reorg: bool = False,
+    *,
+    log=print,
+    on_progress=None,
+    on_item=None,
+    should_stop=None,
 ) -> int:
-    collection_name = safe_name(collection["name"], fallback=collection["id"])
-    output_root = OUTPUT_BASE / f"{collection_name}_{collection['id']}"
+    """下载一个收藏夹。
+
+    on_item(action, work, message) 汇报单个作品的状态：
+    queued（进入队列）/ start（开始）/ done / failed / cancelled。
+    should_stop() 返回 True 时不再开始新作品（正在下载的会下完）。
+    """
+    output_root = OUTPUT_BASE
     state = StateStore(STATE_PATH)
+
+    def notify(action, work, message=""):
+        if on_item:
+            on_item(action, work, message)
+
+    def runner(work):
+        notify("start", work)
+        return download_work(
+            work, collection["id"], output_root, state, minimum_bytes, retries
+        )
+
     try:
-        pending = [
-            work
-            for work in works
-            if not state.is_complete(
-                collection["id"],
+        merged = merge_collection_dirs(output_root, state, dry_run=dry_run)
+        if merged["moved"] or merged["duplicates"]:
+            log(
+                f"合并旧收藏夹目录：{merged['folders']} 个目录，搬入 {merged['moved']} 个文件，"
+                f"去掉重复 {merged['duplicates']} 个。"
+            )
+
+        pending = []
+        skipped = 0
+        for work in works:
+            files = state.completed_files(
                 work.work_id,
                 minimum_bytes,
                 expected_files=len(build_asset_plans(work, output_root)),
             )
-        ]
-        skipped = len(works) - len(pending)
+            if files is not None:
+                skipped += 1
+                if not dry_run:
+                    state.link_work(collection["id"], work.work_id)
+                continue
+            pending.append(work)
         albums = sum(work.kind == "album" for work in pending)
         videos = sum(work.kind == "video" for work in pending)
-        print(
+        log(
             f"待处理 {len(pending)} 个：视频 {videos}，图集 {albums}；"
-            f"按作品 ID 跳过已完成 {skipped} 个。"
+            f"按作品 ID 跳过已下载 {skipped} 个（所有收藏夹共用一份）。"
         )
-        print(f"保存目录：{output_root}")
+        log(f"保存目录：{output_root}")
+        for work in pending:
+            notify("queued", work)
+        if on_progress:
+            on_progress(0, len(pending))
         if dry_run:
             return 0
 
         if not pending:
-            print("无新下载任务。")
+            log("无新下载任务。")
         else:
             output_root.mkdir(parents=True, exist_ok=True)
             failures: list[tuple[str, str]] = []
             completed = 0
+            cancelled = 0
+            stopped = False
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {
-                    pool.submit(
-                        download_work,
-                        work,
-                        collection["id"],
-                        output_root,
-                        state,
-                        minimum_bytes,
-                        retries,
-                    ): work
-                    for work in pending
-                }
+                futures = {}
+                for work in pending:
+                    if should_stop and should_stop():
+                        stopped = True
+                        cancelled += 1
+                        notify("cancelled", work)
+                        continue
+                    futures[pool.submit(runner, work)] = work
                 for future in as_completed(futures):
                     work = futures[future]
+                    if future.cancelled():
+                        cancelled += 1
+                        notify("cancelled", work)
+                        continue
                     try:
                         work_id, ok, message = future.result()
                     except Exception as error:
                         work_id, ok, message = work.work_id, False, str(error)
                     completed += 1
                     if ok:
-                        print(f"[{completed}/{len(pending)}] ✓ {message} | {work.title}")
+                        log(f"[{completed}/{len(pending)}] ✓ {message} | {work.title}")
+                        notify("done", work, message)
                     else:
                         failures.append((work_id, message))
-                        print(f"[{completed}/{len(pending)}] ✗ {work.title} | {message}")
+                        log(f"[{completed}/{len(pending)}] ✗ {work.title} | {message}")
+                        notify("failed", work, message)
+                    if on_progress:
+                        on_progress(completed, len(pending))
+                    if not stopped and should_stop and should_stop():
+                        stopped = True
+                        for pending_future in futures:
+                            pending_future.cancel()
+                        log("已请求停止，剩余作品不再开始。")
 
-            print("\n下载结束。")
-            print(f"成功：{len(pending) - len(failures)}；失败：{len(failures)}；跳过：{skipped}")
+            log("下载结束。")
+            if cancelled:
+                log(f"已取消：{cancelled} 个还没开始的作品。")
+            log(f"成功：{len(pending) - len(failures) - cancelled}；失败：{len(failures)}；跳过：{skipped}")
             if failures:
                 failure_file = output_root / "下载失败.txt"
                 failure_file.write_text(
@@ -255,8 +303,8 @@ def run_downloads(
                     ),
                     encoding="utf-8",
                 )
-                print(f"失败清单：{failure_file}")
-                print("重新运行同一收藏夹即可只重试未完成作品。")
+                log(f"失败清单：{failure_file}")
+                log("重新运行同一收藏夹即可只重试未完成作品。")
                 return 2
             failure_file = output_root / "下载失败.txt"
             if failure_file.exists():
@@ -264,17 +312,17 @@ def run_downloads(
 
         # Post-download: reorganize by author
         if not skip_reorg:
-            persisted_author_map = state.get_author_map(collection["id"])
+            persisted_author_map = state.author_map_all()
             if persisted_author_map:
-                print("\n[*] 按作者归类…")
+                log("按作者归类…")
                 result = reorganize_by_author(
                     output_root, persisted_author_map, state, collection["id"], dry_run=dry_run
                 )
                 if result:
                     for author_name, count in sorted(result.items()):
-                        print(f"    {author_name}: {count} 个作品 → 作者/{safe_name(author_name)}/")
+                        log(f"    {author_name}: {count} 个作品 → 作者/{safe_name(author_name)}/")
                 else:
-                    print("    （所有作者作品数均 ≤2，无需归类）")
+                    log("    （所有作者作品数均 ≤2，无需归类）")
 
         return 0
     finally:
@@ -317,13 +365,13 @@ def main() -> int:
                 collection = select_collection(collections, args.collection)
             state = StateStore(STATE_PATH)
             try:
-                author_map = state.get_author_map(collection["id"])
+                author_map = state.author_map_all()
                 if not author_map:
-                    print("还没有该作者信息，请先完整下载一次以建立作者映射。", file=sys.stderr)
+                    print("还没有作者信息，请先完整下载一次以建立作者映射。", file=sys.stderr)
                     return 2
-                output_root = OUTPUT_BASE / f"{safe_name(collection['name'], fallback=collection['id'])}_{collection['id']}"
+                merge_collection_dirs(OUTPUT_BASE, state)
                 print(f"\n[*] 按作者归类（仅归类，不下载）…")
-                result = reorganize_by_author(output_root, author_map, state, collection["id"])
+                result = reorganize_by_author(OUTPUT_BASE, author_map, state, collection["id"])
                 if result:
                     for author_name, count in sorted(result.items()):
                         print(f"    {author_name}: {count} 个作品 → 作者/{safe_name(author_name)}/")
