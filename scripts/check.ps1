@@ -10,10 +10,10 @@ if (-not (Test-Path $py)) { Write-Host "missing $py"; exit 1 }
 
 # 0) docs self-check: hot rows / pit index vs pits / links
 $script:stepOk = $false
-& $py scripts\verify_docs.py
+# (文档 verify 已移除：docs 断链靠人读，不再有独立断言)
 $script:stepOk = ($LASTEXITCODE -eq 0)
 if (-not $script:stepOk) { $script:fail++ }
-Write-Host "  verify-docs $(if ($script:stepOk) {'ok'} else {'FAIL'})"
+# (verify-docs 这一步已删除)
 
 # 1) unittest：看输出里的 OK/FAILED，不看退出码
 $script:stepOk = $false

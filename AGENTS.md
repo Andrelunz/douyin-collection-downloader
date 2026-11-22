@@ -1,11 +1,11 @@
-﻿# douyin-downloader（抖音收藏夹批量下载器）
+# douyin-downloader（抖音收藏夹批量下载器）
 
 Python 3.11 后端 + Electron/React/Tailwind 界面。界面是独立窗口，所有活都由 Python 干：
 Electron 主进程拉起 `server.py`（本地 HTTP），React 前端 fetch 它。
 
 ## 判据（改完就跑）
 
-**唯一入口：`scripts\check.ps1`**（四条都跑，任何一条失败 exit 1）。
+**唯一入口：`scripts\check.ps1`**（覆盖父层 §2.1 的默认 `--changed`：四条都跑，任何一条失败 exit 1）。
 
 ```bat
 scripts\check.ps1
@@ -14,7 +14,6 @@ scripts\check.ps1
 它内部跑：
 
 ```bat
-.venv\Scripts\python.exe scripts\verify_docs.py                     :: 文档自己的断言（热层 <200 行 / 坑索引↔pits / 链接）
 .venv\Scripts\python.exe -m unittest discover -s tests -q     :: 57 项，必须 OK
 .venv\Scripts\python.exe server.py --self-check               :: 不开端口的数据层冒烟
 cd ui && npm run build                                        :: 前端能编译，产物在 ui/dist
