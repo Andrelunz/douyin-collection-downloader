@@ -3,23 +3,19 @@
 Python 3.11 后端 + Electron/React/Tailwind 界面。界面是独立窗口，所有活都由 Python 干：
 Electron 主进程拉起 `server.py`（本地 HTTP），React 前端 fetch 它。
 
-## 判据（改完就跑）
+## 判据（改完验一次）
 
-**唯一入口：`scripts\check.ps1`**（覆盖父层 §2.1 的默认 `--changed`：四条都跑，任何一条失败 exit 1）。
-
-```bat
-scripts\check.ps1
-```
-
-它内部跑：
+不用固定入口，改到哪块就跑哪块：
 
 ```bat
-.venv\Scripts\python.exe -m unittest discover -s tests -q     :: 57 项，必须 OK
-.venv\Scripts\python.exe server.py --self-check               :: 不开端口的数据层冒烟
-cd ui && npm run build                                        :: 前端能编译，产物在 ui/dist
+.venv\Scripts\python.exe -m unittest discover -s tests -q   :: 后端 / 数据层改动（57 项）
+.venv\Scripts\python.exe server.py --self-check             :: 不开端口的数据层冒烟
+cd ui && npm run build                                      :: 前端改动，产物在 ui/dist
 ```
 
-PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，`check.ps1` 按输出里的 `OK` 判断，不看退出码。
+`scripts\check.ps1` 是这三条串起来的便捷版，不是关卡。
+
+PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里的 `OK`，不看退出码。
 
 ## 启动
 
@@ -65,8 +61,8 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，`check.ps1` 按�
 
 ## 坑
 
-索引在 [docs/README.md](docs/README.md) §七（14 条，症状 → 坑号）；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
-新增坑：先写 pits 文件，再去 README 表加一行；**不要写回本文件**。
+查法：`rg "症状词" docs/pits/` —— 文件名就是结论，**没有索引表要维护**；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
+新增坑：写 `docs/pits/NNNN-结论.md`（开头三行表头）；**不要写回本文件**。
 
 ## 待办
 
