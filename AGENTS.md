@@ -62,7 +62,7 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 ## 坑
 
 查法：`rg "症状词" docs/pits/` —— 文件名就是结论，**没有索引表要维护**；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
-新增坑：写 `docs/pits/NNNN-结论.md`（开头三行表头）；**不要写回本文件**。
+新增坑：写 `docs/pits/NNNN-结论.md`（从 `docs/_template.md` 拷四行抬头）；**不要写回本文件**。
 
 ## 待办
 
