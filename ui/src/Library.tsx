@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   api,
   fileUrl,
@@ -17,7 +26,7 @@ type Sort = "works" | "updated";
 
 /** 网格里的封面：一律让主进程出 480px 缩略图（视频取首帧、图片缩放），
  *  存过盘的直接读缓存。不要直接 <img> 拉原图 —— 一张几 MB 的高清图解码就会卡一帧。 */
-function Cover(props: { path: string; className?: string; alt?: string }) {
+function Cover(props: { path: string; workId?: string; className?: string; alt?: string }) {
   const [src, setSrc] = useState("");
   const [failed, setFailed] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -54,7 +63,9 @@ function Cover(props: { path: string; className?: string; alt?: string }) {
     setSrc("");
     setFailed(false);
     const bridge = (
-      window as unknown as { dsh?: { thumb?: (p: string, s?: number) => Promise<string | null> } }
+      window as unknown as {
+        dsh?: { thumb?: (p: string, s?: number, w?: string) => Promise<string | null> };
+      }
     ).dsh;
     if (!props.path || !bridge?.thumb) {
       setFailed(true);
@@ -63,7 +74,7 @@ function Cover(props: { path: string; className?: string; alt?: string }) {
       };
     }
     bridge
-      .thumb(props.path, 480)
+      .thumb(props.path, 480, props.workId)
       .then((url) => {
         if (!alive) return;
         if (url) setSrc(url);
@@ -73,7 +84,7 @@ function Cover(props: { path: string; className?: string; alt?: string }) {
     return () => {
       alive = false;
     };
-  }, [props.path, visible]);
+  }, [props.path, props.workId, visible]);
   if (src) {
     return (
       <img
@@ -118,10 +129,14 @@ function VirtualGrid(props: {
   count: number;
   square: boolean;
   render: (index: number) => ReactNode;
+  stateKey: string;
+  scrollStore: { current: Record<string, number> };
+  ready: boolean;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
+  const shownKey = useRef("");
 
   useEffect(() => {
     const node = box.current;
@@ -138,12 +153,30 @@ function VirtualGrid(props: {
     return () => observer.disconnect();
   }, []);
 
+  // 换视图先把滚动条归零；等这一屏的数据真正回来后再恢复上次的位置。
+  // 数据没回来就恢复，会被旧列表的高度截断成 0，位置就真丢了。
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    if (shownKey.current !== props.stateKey) {
+      shownKey.current = props.stateKey;
+      node.scrollTop = 0;
+      setScrollTop(0);
+    }
+    if (!props.ready) return;
+    const target = props.scrollStore.current[props.stateKey] ?? 0;
+    node.scrollTop = target;
+    const actual = node.scrollTop;
+    props.scrollStore.current[props.stateKey] = actual;
+    setScrollTop((prev) => (prev === actual ? prev : actual));
+  }, [props.stateKey, props.ready, props.scrollStore]);
+
   const cols = Math.max(1, Math.floor((size.width + GAP) / (MIN_CARD + GAP)));
   const itemW = size.width > 0 ? (size.width - GAP * (cols - 1)) / cols : MIN_CARD;
   const cardH = (props.square ? itemW : (itemW * 5) / 4) + TEXT_H;
   const rowH = cardH + GAP;
   const rows = Math.ceil(props.count / cols);
-  const firstRow = Math.max(0, Math.floor(scrollTop / rowH) - 2);
+  const firstRow = Math.max(0, Math.min(Math.max(rows - 1, 0), Math.floor(scrollTop / rowH) - 2));
   const lastRow = Math.min(rows, firstRow + Math.ceil((size.height || 600) / rowH) + 3);
 
   // 一行一个 flex 容器，高度写死 cardH —— 卡片里的文字再多也撑不高这一行。
@@ -170,7 +203,11 @@ function VirtualGrid(props: {
     <div
       ref={box}
       className="min-h-0 flex-1 overflow-y-auto pb-4"
-      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      onScroll={(event) => {
+        const top = event.currentTarget.scrollTop;
+        if (props.ready) props.scrollStore.current[props.stateKey] = top;
+        setScrollTop(top);
+      }}
     >
       <div style={{ height: rows * rowH, display: "flex", flexDirection: "column", gap: GAP }}>
         <div style={{ height: firstRow * rowH, flex: "0 0 auto" }} />
@@ -200,7 +237,24 @@ export const LibraryTab = memo(function LibraryTab(props: {
   const [hideSmall, setHideSmall] = useState(false);
   const [sort, setSort] = useState<Sort>("works");
   const [loose, setLoose] = useState(false);
+  const [returnToAuthors, setReturnToAuthors] = useState(false);
+  const [loadedKey, setLoadedKey] = useState("");
+  const [warm, setWarm] = useState<{ running: boolean; message: string }>({
+    running: false,
+    message: "",
+  });
+  const [warmStatus, setWarmStatus] = useState<{
+    running: boolean;
+    pending: number;
+    total: number;
+    done: number;
+    failed: number;
+  } | null>(null);
+  const scrollStore = useRef<Record<string, number>>({});
   const requestId = useRef(0);
+
+  const serverKey = `${mode}|${debounced}|${kind}|${author}|${sort}|${loose}`;
+  const viewKey = mode === "authors" ? `${serverKey}|${hideSmall}` : serverKey;
 
   // 作者视角下可以藏掉只攒了一两个作品的作者（全量已拉完，前端筛就行）
   const shown = useMemo(() => {
@@ -212,6 +266,39 @@ export const LibraryTab = memo(function LibraryTab(props: {
     const timer = setTimeout(() => setDebounced(query.trim()), 260);
     return () => clearTimeout(timer);
   }, [query]);
+
+  // 后台抽帧进度（工作进程写的状态文件），每 2 秒看一眼。
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        dsh?: {
+          warmStatus?: () => Promise<{
+            running: boolean;
+            pending: number;
+            total: number;
+            done: number;
+            failed: number;
+          }>;
+        };
+      }
+    ).dsh;
+    if (!bridge?.warmStatus) return;
+    let alive = true;
+    const poll = () => {
+      bridge
+        .warmStatus!()
+        .then((status) => {
+          if (alive) setWarmStatus(status);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const id = ++requestId.current;
@@ -230,23 +317,74 @@ export const LibraryTab = memo(function LibraryTab(props: {
       if (id !== requestId.current) return;
       setTotal(page.total);
       setItems(page.items);
+      setLoadedKey(serverKey);
     } catch (error) {
       props.onError((error as Error).message);
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [debounced, kind, mode, author, sort, loose, props.onError]);
+  }, [debounced, kind, mode, author, sort, loose, props.onError, serverKey]);
 
   // 切页/切模式/改搜索/任务跑完都从头拉；离开这个页签就不必拉
   useEffect(() => {
     if (props.active) load().catch(() => {});
   }, [props.active, props.refreshKey, load]);
 
-  const showAuthor = useCallback((name: string) => {
+  const showAuthor = useCallback((name: string, fromAuthors = false) => {
     setMode("works");
     setKind("all");
     setAuthor(name);
+    setReturnToAuthors(fromAuthors);
   }, []);
+  const backToAuthors = useCallback(() => {
+    setMode("authors");
+    setAuthor("");
+    setReturnToAuthors(false);
+  }, []);
+
+  // 手动把「所有纯视频作品」的封面首帧抽出来存缓存；已缓存的主进程会跳过。
+  const warmVideoThumbs = useCallback(async () => {
+    if (warm.running) return;
+    setWarm({ running: true, message: "正在读取视频列表…" });
+    try {
+      const page = await api.library({
+        kind: "video",
+        mode: "works",
+        sort: "works",
+        offset: 0,
+        limit: 0,
+      });
+      const entries = (page.items as LibraryItem[])
+        .filter((item) => item.kind === "video")
+        .map((item) => ({ workId: item.work_id, path: item.cover }));
+      const bridge = (
+        window as unknown as {
+          dsh?: {
+            warmThumbs?: (
+              list: { workId: string; path: string }[],
+            ) => Promise<{
+              total: number;
+              queued: number;
+              warmed: number;
+              skipped: number;
+              failed: number;
+            }>;
+          };
+        }
+      ).dsh;
+      if (!bridge?.warmThumbs) throw new Error("当前版本不支持批量抽帧");
+      setWarm({ running: true, message: `正在把 ${entries.length} 个视频交给后台…` });
+      const result = await bridge.warmThumbs(entries);
+      setWarm({
+        running: false,
+        message: result.queued
+          ? `已交给后台抽取 ${result.queued} 张（跳过已缓存 ${result.skipped} 张），可以继续用，封面会陆续出现`
+          : `没有需要新抽的，已缓存跳过 ${result.skipped} 张`,
+      });
+    } catch (error) {
+      setWarm({ running: false, message: (error as Error).message });
+    }
+  }, [warm.running]);
 
   // 作品表双击 → 切到这里并直接打开详情（同样不开资源管理器）
   const focusNonce = props.focus?.nonce ?? 0;
@@ -271,11 +409,16 @@ export const LibraryTab = memo(function LibraryTab(props: {
       return "work_id" in item ? (
         <WorkCard key={item.work_id} item={item} onOpen={setDetail} />
       ) : (
-        <AuthorCard key={item.name} item={item} onOpen={showAuthor} />
+        <AuthorCard key={item.name} item={item} onOpen={(name) => showAuthor(name, true)} />
       );
     },
     [shown, showAuthor],
   );
+
+  const warmActive = Boolean(warm.running || (warmStatus?.pending ?? 0) > 0);
+  const warmTotal = warmStatus?.total ?? 0;
+  const warmDone = (warmStatus?.done ?? 0) + (warmStatus?.failed ?? 0);
+  const warmPercent = warmTotal > 0 ? Math.min(100, Math.round((warmDone / warmTotal) * 100)) : 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-5 pt-4">
@@ -299,6 +442,7 @@ export const LibraryTab = memo(function LibraryTab(props: {
               onClick={() => {
                 setMode(value);
                 setAuthor("");
+                setReturnToAuthors(false);
               }}
               className={`px-3 py-1.5 text-[13px] transition ${
                 mode === value
@@ -384,9 +528,21 @@ export const LibraryTab = memo(function LibraryTab(props: {
           </button>
         )}
 
+        {mode === "works" && author && returnToAuthors && (
+          <button
+            onClick={backToAuthors}
+            className="flex items-center gap-1 rounded-full border border-indigo-300 px-2.5 py-1 text-[12px] text-indigo-600 hover:bg-indigo-500/10 dark:border-indigo-700 dark:text-indigo-300"
+          >
+            ← 返回作者列表
+          </button>
+        )}
+
         {author && (
           <button
-            onClick={() => setAuthor("")}
+            onClick={() => {
+              setAuthor("");
+              setReturnToAuthors(false);
+            }}
             className="flex items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-1 text-[12px] text-indigo-600 dark:text-indigo-300"
           >
             {author}
@@ -401,6 +557,39 @@ export const LibraryTab = memo(function LibraryTab(props: {
               ? `共 ${total} 个作品`
               : `共 ${shown.length} 位作者`}
         </span>
+        {warmActive ? (
+          <div className="flex items-center gap-2">
+            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+              <div
+                className="h-full rounded-full bg-indigo-500 transition-all"
+                style={{ width: `${warmPercent}%` }}
+              />
+            </div>
+            <span className="text-[11px] text-zinc-500 tabular">
+              {warmDone}/{warmTotal}
+            </span>
+          </div>
+        ) : (
+          (warm.message || (warmStatus?.total ?? 0) > 0) && (
+            <span className="text-[12px] text-zinc-500">
+              {warmStatus && warmStatus.total > 0
+                ? `抽帧完成：成功 ${warmStatus.done}，失败 ${warmStatus.failed}`
+                : warm.message}
+            </span>
+          )
+        )}
+        <button
+          onClick={warmVideoThumbs}
+          disabled={warm.running || (warmStatus?.pending ?? 0) > 0}
+          title="把所有纯视频作品的封面首帧抽出来存到缓存，浏览时不再等"
+          className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] text-zinc-600 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
+        >
+          {warm.running
+            ? "提交中…"
+            : (warmStatus?.pending ?? 0) > 0
+              ? `后台抽帧中（${warmStatus?.pending}）`
+              : "抽视频首帧"}
+        </button>
         <button
           onClick={() => load().catch(() => {})}
           className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
@@ -414,7 +603,14 @@ export const LibraryTab = memo(function LibraryTab(props: {
           {mode === "authors" && hideSmall ? "没有 3 个作品以上的作者" : "这里还没有内容，先下载一些作品吧"}
         </div>
       ) : (
-        <VirtualGrid count={shown.length} square={mode === "authors"} render={renderCard} />
+        <VirtualGrid
+          count={shown.length}
+          square={mode === "authors"}
+          render={renderCard}
+          stateKey={viewKey}
+          scrollStore={scrollStore}
+          ready={!loading && loadedKey === serverKey}
+        />
       )}
 
       {detail && (
@@ -457,6 +653,7 @@ const WorkCard = memo(function WorkCard(props: {
       <div className="relative min-h-0 flex-1 overflow-hidden bg-zinc-100 dark:bg-zinc-800">
         <Cover
           path={item.cover}
+          workId={item.work_id}
           className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
           alt={item.title}
         />
@@ -488,6 +685,13 @@ const AuthorCard = memo(function AuthorCard(props: {
   onOpen: (name: string) => void;
 }) {
   const { item } = props;
+  const kindText =
+    [
+      item.videos ? `${item.videos} 个视频` : "",
+      item.albums ? `${item.albums} 个图集` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "0 个作品";
   return (
     <div
       className="group flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:-translate-y-0.5 hover:border-indigo-400 hover:shadow-lg hover:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900/40"
@@ -497,6 +701,7 @@ const AuthorCard = memo(function AuthorCard(props: {
       <div className="relative min-h-0 flex-1 overflow-hidden bg-zinc-100 dark:bg-zinc-800">
         <Cover
           path={item.cover}
+          workId={item.cover_work_id}
           className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
           alt={item.name}
         />
@@ -511,8 +716,8 @@ const AuthorCard = memo(function AuthorCard(props: {
         <p className="truncate text-[12.5px] font-medium" title={item.name}>
           {item.name}
         </p>
-        <p className="mt-1 text-[11px] text-zinc-500">
-          {item.files} 个文件 · {formatSize(item.size)}
+        <p className="mt-1 truncate text-[11px] text-zinc-500">
+          {kindText} · {formatSize(item.size)}
         </p>
       </div>
     </div>
@@ -551,7 +756,7 @@ function DetailModal(props: {
       >
         <div className="flex items-start gap-4 border-b border-zinc-200 p-4 dark:border-zinc-800">
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800">
-            <Cover path={item.cover} className="h-full w-full object-cover" />
+            <Cover path={item.cover} workId={item.work_id} className="h-full w-full object-cover" />
           </div>
           <div className="min-w-0 flex-1">
             <p className="line-clamp-2 text-[15px] font-medium leading-snug">{item.title}</p>

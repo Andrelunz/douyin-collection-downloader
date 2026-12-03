@@ -33,6 +33,7 @@ from app_settings import (
     PROFILE_DIR,
     SETTINGS_PATH,
     STATE_PATH,
+    THUMB_QUEUE_DIR,
     read_collection_cache,
     read_settings,
     write_collection_cache,
@@ -226,6 +227,18 @@ def task_refresh() -> None:
         HUB.log("没有读取到收藏夹，请确认账号已登录且存在收藏夹。", "warn")
 
 
+def _queue_video_thumb(work_id: str, path: Path) -> None:
+    """下载器每下完一个视频写一条，Electron 主进程消费后抽首帧缓存。"""
+    try:
+        THUMB_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+        (THUMB_QUEUE_DIR / f"{work_id}.json").write_text(
+            json.dumps({"work_id": work_id, "path": str(path)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
 def task_download(collection_id: str) -> None:
     settings = read_settings()
     prepare_profile()
@@ -275,6 +288,7 @@ def task_download(collection_id: str) -> None:
         on_progress=HUB.set_progress,
         on_item=HUB.add_item,
         should_stop=lambda: HUB.stop_requested,
+        on_video_ready=_queue_video_thumb if settings["warm_thumbs"] else None,
     )
     if HUB.stop_requested:
         HUB.log("已停止：没开始的作品没有下载，下次运行同一收藏夹会继续。", "warn")
@@ -423,22 +437,30 @@ def _library_index() -> tuple[list[dict], list[dict]]:
     buckets: dict[str, list[dict]] = {}
     for work in works:
         buckets.setdefault(work["author"], []).append(work)
-    authors = [
-        {
-            "name": name or "未知作者",
-            "works": len(items),
-            "files": sum(item["files"] for item in items),
-            "size": sum(item["size"] for item in items),
-            # 封面优先用图片：浏览器直接解码，不用主进程抽视频首帧（那是滚动卡的主因）
-            "cover": next(
-                (item["cover"] for item in items if item["kind"] == "album"),
-                items[0]["cover"],
-            ),
-            "folder": str(OUTPUT_BASE / "作者" / safe_name(name)) if name else str(OUTPUT_BASE),
-            "mtime": items[0]["mtime"],
-        }
-        for name, items in buckets.items()
-    ]
+    authors: list[dict] = []
+    for name, items in buckets.items():
+        # 封面优先用图片：浏览器直接解码，不用主进程抽视频首帧（那是滚动卡的主因）。
+        # cover_work_id 供前端把缩略图缓存绑到作品上，归类移动后仍能复用。
+        cover_item = next(
+            (item for item in items if item["kind"] == "album"),
+            items[0],
+        )
+        authors.append(
+            {
+                "name": name or "未知作者",
+                "works": len(items),
+                "videos": sum(1 for item in items if item["kind"] == "video"),
+                "albums": sum(1 for item in items if item["kind"] == "album"),
+                "files": sum(item["files"] for item in items),
+                "size": sum(item["size"] for item in items),
+                "cover": cover_item["cover"],
+                "cover_work_id": cover_item["work_id"],
+                "folder": str(OUTPUT_BASE / "作者" / safe_name(name))
+                if name
+                else str(OUTPUT_BASE),
+                "mtime": items[0]["mtime"],
+            }
+        )
     authors.sort(key=lambda item: item["works"], reverse=True)
 
     _LIBRARY_CACHE.update({"stamp": stamp, "works": works, "authors": authors})

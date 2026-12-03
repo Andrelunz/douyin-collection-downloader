@@ -2,7 +2,13 @@
 // 用 CommonJS —— Electron 的 ESM 主进程还没法 import { app } from "electron"。
 const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage } = require("electron");
 const { spawn } = require("node:child_process");
-const { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} = require("node:fs");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 
@@ -49,24 +55,29 @@ function releaseThumbSlot() {
   else thumbRunning -= 1;
 }
 
-function thumbKey(filePath, edge) {
+// 缩略图缓存跟作品 ID 绑定，不跟文件路径走：归类把作品移到 作者/<昵称>/ 后，
+// 路径变了但作品还是同一个，缩略图不该重抽。拿不到作品 ID 时才退回按路径缓存。
+function thumbKey(filePath, edge, workId) {
+  if (workId) {
+    return createHash("sha1").update(`v3:${edge}:work:${workId}`).digest("hex");
+  }
   let stamp = 0;
   try {
     stamp = statSync(filePath).mtimeMs;
   } catch {
     stamp = 0;
   }
-  return createHash("sha1").update(`v2:${edge}:${filePath}|${stamp}`).digest("hex");
+  return createHash("sha1").update(`v3:${edge}:path:${filePath}|${stamp}`).digest("hex");
 }
 
-ipcMain.handle("thumb", async (_event, filePath, size) => {
+async function ensureThumb(filePath, edge, workId) {
   if (typeof filePath !== "string" || !existsSync(filePath)) return null;
-  const edge = size >= 1000 ? 1024 : size >= 400 ? 480 : 256;
-  const memo = `${edge}:${filePath}`;
+  const workKey = typeof workId === "string" && workId ? workId : "";
+  const memo = workKey ? `w:${workKey}:${edge}` : `${edge}:${filePath}`;
   if (thumbCache.has(memo)) return thumbCache.get(memo);
   if (thumbPending.has(memo)) return thumbPending.get(memo);
 
-  const file = path.join(thumbsDir, `${thumbKey(filePath, edge)}.jpg`);
+  const file = path.join(thumbsDir, `${thumbKey(filePath, edge, workKey)}.jpg`);
   const task = (async () => {
     try {
       if (existsSync(file)) {
@@ -106,6 +117,81 @@ ipcMain.handle("thumb", async (_event, filePath, size) => {
     thumbCache.set(memo, url);
   }
   return url;
+}
+
+ipcMain.handle("thumb", async (_event, filePath, size, workId) => {
+  const edge = size >= 1000 ? 1024 : size >= 400 ? 480 : 256;
+  return ensureThumb(filePath, edge, workId);
+});
+
+// 批量抽帧全部交给独立的隐藏 Electron 进程（thumb-worker.cjs），主进程只排队。
+// 否则几千个视频的 toJPEG 会把主线程占死，整个窗口都动不了。
+const thumbQueueDir = path.join(projectRoot, "data", "thumb_queue");
+const thumbStatusFile = path.join(projectRoot, "data", "thumb_status.json");
+let thumbWorker = null;
+
+function hasThumbCache(workId, edge) {
+  if (!workId) return false;
+  return existsSync(path.join(thumbsDir, `${thumbKey("", edge, workId)}.jpg`));
+}
+
+function startThumbWorker() {
+  if (thumbWorker && !thumbWorker.killed) return;
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  thumbWorker = spawn(
+    process.execPath,
+    [path.join(here, "thumb-worker.cjs"), String(serverPort)],
+    {
+      cwd: projectRoot,
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+      env,
+    },
+  );
+  thumbWorker.stderr.on("data", (chunk) => process.stderr.write(chunk));
+  thumbWorker.on("exit", () => {
+    thumbWorker = null;
+    if (!quitting) setTimeout(startThumbWorker, 3000);
+  });
+}
+
+
+// 手动「抽视频首帧」：把缺的写成一个清单文件交给后台进程，主进程立刻返回，不做重活。
+ipcMain.handle("warm-thumbs", async (_event, entries) => {
+  const list = Array.isArray(entries) ? entries : [];
+  const jobs = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const workId = entry && typeof entry.workId === "string" ? entry.workId : "";
+    const filePath = entry && typeof entry.path === "string" ? entry.path : "";
+    if (!workId || !filePath || seen.has(workId)) continue;
+    seen.add(workId);
+    if (hasThumbCache(workId, 480)) continue;
+    jobs.push({ work_id: workId, path: filePath });
+  }
+  if (jobs.length) {
+    try {
+      mkdirSync(thumbQueueDir, { recursive: true });
+      writeFileSync(
+        path.join(thumbQueueDir, `manual-${Date.now()}-${Math.random().toString(36).slice(2)}.json`),
+        JSON.stringify(jobs),
+        "utf8",
+      );
+      startThumbWorker();
+    } catch {
+      /* 写不进队列时界面会看到 0，重新点一次即可 */
+    }
+  }
+  return { total: jobs.length, queued: jobs.length, skipped: list.length - jobs.length, warmed: 0, failed: 0 };
+});
+
+ipcMain.handle("warm-status", async () => {
+  try {
+    return JSON.parse(readFileSync(thumbStatusFile, "utf8"));
+  } catch {
+    return { running: false, pending: 0, done: 0, failed: 0 };
+  }
 });
 
 function startServer() {
@@ -138,6 +224,7 @@ function startServer() {
         if (info.port && !serverPort) {
           serverPort = info.port;
           createWindow();
+          startThumbWorker();
         }
       } catch {
         /* 不是端口行，忽略 */
@@ -192,5 +279,6 @@ app.whenReady().then(startServer);
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   quitting = true;
+  if (thumbWorker && !thumbWorker.killed) thumbWorker.kill();
   if (server && !server.killed) server.kill();
 });

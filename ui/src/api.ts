@@ -9,6 +9,7 @@ export type Settings = {
   auto: boolean;
   reorg: boolean;
   dry_run: boolean;
+  warm_thumbs: boolean;
   last_collection: string;
   theme: string;
   log_open: boolean;
@@ -40,9 +41,12 @@ export type LibraryItem = {
 export type LibraryAuthor = {
   name: string;
   works: number;
+  videos: number;
+  albums: number;
   files: number;
   size: number;
   cover: string;
+  cover_work_id: string;
   folder: string;
   mtime: number;
 };

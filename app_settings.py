@@ -13,6 +13,8 @@ from douyin_collection_downloader import OUTPUT_BASE, PROFILE_DIR, STATE_PATH  #
 DATA_DIR = STATE_PATH.parent
 COLLECTIONS_CACHE = DATA_DIR / "collections.json"
 SETTINGS_PATH = DATA_DIR / "gui_settings.json"
+# 下载时把「刚下完的视频」写进这里，Electron 主进程边下边抽首帧缓存
+THUMB_QUEUE_DIR = DATA_DIR / "thumb_queue"
 
 # 拉取条数滑杆
 LIMIT_MAX = 5000
@@ -33,6 +35,7 @@ SETTINGS_DEFAULTS = {
     "auto": True,
     "reorg": True,
     "dry_run": False,
+    "warm_thumbs": True,
     "last_collection": "",
     "theme": "light",
     "log_open": True,

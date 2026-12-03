@@ -191,11 +191,13 @@ def run_downloads(
     on_progress=None,
     on_item=None,
     should_stop=None,
+    on_video_ready=None,
 ) -> int:
     """下载一个收藏夹。
 
     on_item(action, work, message) 汇报单个作品的状态：
     queued（进入队列）/ start（开始）/ done / failed / cancelled。
+    on_video_ready(work_id, path) 在视频作品下完后回调，供界面侧抽首帧缓存。
     should_stop() 返回 True 时不再开始新作品（正在下载的会下完）。
     """
     output_root = OUTPUT_BASE
@@ -278,6 +280,13 @@ def run_downloads(
                     if ok:
                         log(f"[{completed}/{len(pending)}] ✓ {message} | {work.title}")
                         notify("done", work, message)
+                        if work.kind == "video" and on_video_ready is not None:
+                            try:
+                                on_video_ready(
+                                    work.work_id, build_asset_plans(work, output_root)[0].base_path
+                                )
+                            except Exception:  # noqa: BLE001 —— 抽帧只是锦上添花，不能影响下载
+                                pass
                     else:
                         failures.append((work_id, message))
                         log(f"[{completed}/{len(pending)}] ✗ {work.title} | {message}")

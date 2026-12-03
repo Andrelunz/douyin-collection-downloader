@@ -712,6 +712,11 @@ function SettingsModal(props: {
               label="下载后按作者归类"
             />
             <Check
+              checked={draft.warm_thumbs}
+              onChange={(value) => patch({ warm_thumbs: value })}
+              label="下载时自动缓存视频首帧（边下边抽，浏览时不用等）"
+            />
+            <Check
               checked={draft.dry_run}
               onChange={(value) => patch({ dry_run: value })}
               label="只统计不下载（仅预览有多少作品）"
