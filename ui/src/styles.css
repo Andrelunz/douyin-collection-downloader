@@ -3,7 +3,29 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --surface-canvas: #f3f4f6;
+  --surface-titlebar: #ffffff;
+  --surface-sidebar: #fafafa;
+  --surface-card: #ffffff;
+  --surface-elevated: #ffffff;
+  --surface-hover: rgba(15, 23, 42, 0.05);
+  --surface-border: rgba(15, 23, 42, 0.09);
+  --surface-border-strong: rgba(15, 23, 42, 0.16);
+}
+
+.dark {
+  --surface-canvas: #0b0b0d;
+  --surface-titlebar: #0e0e11;
+  --surface-sidebar: #111114;
+  --surface-card: #16161a;
+  --surface-elevated: #1c1c22;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-border: rgba(255, 255, 255, 0.08);
+  --surface-border-strong: rgba(255, 255, 255, 0.15);
 }
 
 html,
@@ -16,25 +38,35 @@ body {
   margin: 0;
   overflow: hidden;
   font-family: var(--font-sans);
+  background: var(--surface-canvas);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Electron 无边框融合标题栏拖拽区域 */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
 }
 
 /* 细滚动条，跟主题走 */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 20%, transparent);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, currentColor 38%, transparent);
+  background: color-mix(in srgb, currentColor 36%, transparent);
   background-clip: content-box;
 }
 

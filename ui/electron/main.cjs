@@ -244,14 +244,20 @@ function startServer() {
 
 function createWindow() {
   window = new BrowserWindow({
-    width: 1240,
+    width: 1280,
     height: 840,
     minWidth: 980,
     minHeight: 660,
     show: false,
-    backgroundColor: "#09090b",
+    backgroundColor: "#0b0b0d",
     title: "抖音收藏夹下载器",
     autoHideMenuBar: true,
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#0e0e11",
+      symbolColor: "#a1a1aa",
+      height: 46,
+    },
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -274,6 +280,19 @@ function createWindow() {
     window = null;
   });
 }
+
+ipcMain.on("set-theme", (_event, theme) => {
+  if (!window || window.isDestroyed()) return;
+  const dark = theme !== "light";
+  window.setBackgroundColor(dark ? "#0b0b0d" : "#f3f4f6");
+  if (typeof window.setTitleBarOverlay === "function") {
+    window.setTitleBarOverlay({
+      color: dark ? "#0e0e11" : "#ffffff",
+      symbolColor: dark ? "#a1a1aa" : "#52525b",
+      height: 46,
+    });
+  }
+});
 
 app.whenReady().then(startServer);
 app.on("window-all-closed", () => app.quit());

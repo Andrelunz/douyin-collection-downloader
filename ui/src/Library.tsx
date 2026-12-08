@@ -9,6 +9,18 @@ import {
   type ReactNode,
 } from "react";
 import {
+  IconArrowLeft,
+  IconChevronLeft,
+  IconChevronRight,
+  IconFilm,
+  IconHeart,
+  IconLayers,
+  IconPlay,
+  IconRefresh,
+  IconSearch,
+  IconX,
+} from "./Icons";
+import {
   api,
   fileUrl,
   formatSize,
@@ -19,6 +31,9 @@ import {
 } from "./api";
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|gif|heic|avif)$/i;
+/** 图集里夹的实况动图与配乐：抖音常把动图存成 mp4、配乐存成 mp3，单列出来才能播。 */
+const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
+const AUDIO_EXT = /\.(mp3|m4a|wav|aac|flac|ogg)$/i;
 
 type Mode = "works" | "authors";
 type Kind = "all" | "video" | "album";
@@ -85,6 +100,7 @@ function Cover(props: { path: string; workId?: string; className?: string; alt?:
       alive = false;
     };
   }, [props.path, props.workId, visible]);
+
   if (src) {
     return (
       <img
@@ -101,7 +117,7 @@ function Cover(props: { path: string; workId?: string; className?: string; alt?:
   return (
     <div
       ref={holder}
-      className={`flex items-center justify-center bg-gradient-to-br from-zinc-200 to-zinc-300 text-zinc-500 dark:from-zinc-800 dark:to-zinc-900 dark:text-zinc-600 ${props.className ?? ""}`}
+      className={`flex items-center justify-center bg-gradient-to-br from-zinc-200 to-zinc-300 text-zinc-500 dark:from-zinc-800/80 dark:to-zinc-900 dark:text-zinc-600 ${props.className ?? ""}`}
     >
       <svg viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.6">
         {failed ? (
@@ -118,12 +134,12 @@ function Cover(props: { path: string; workId?: string; className?: string; alt?:
 }
 
 const GAP = 12;
-const MIN_CARD = 158;
-const TEXT_H = 68;
+const MIN_CARD = 172;
 
 /**
  * 只渲染看得见的那几行。资料库有五千多个作品，全塞进 DOM 每一帧都要重排，
  * 滚动就会一顿一顿的 —— 所以自己算行高和列数，用一块占位高度撑住滚动条。
+ * 风格一采用全出血海报卡片（文字叠在封面底部渐隐遮罩内），卡片高度由容器严格写死。
  */
 function VirtualGrid(props: {
   count: number;
@@ -154,7 +170,6 @@ function VirtualGrid(props: {
   }, []);
 
   // 换视图先把滚动条归零；等这一屏的数据真正回来后再恢复上次的位置。
-  // 数据没回来就恢复，会被旧列表的高度截断成 0，位置就真丢了。
   useLayoutEffect(() => {
     const node = box.current;
     if (!node) return;
@@ -173,13 +188,12 @@ function VirtualGrid(props: {
 
   const cols = Math.max(1, Math.floor((size.width + GAP) / (MIN_CARD + GAP)));
   const itemW = size.width > 0 ? (size.width - GAP * (cols - 1)) / cols : MIN_CARD;
-  const cardH = (props.square ? itemW : (itemW * 5) / 4) + TEXT_H;
+  const cardH = Math.round(props.square ? itemW : (itemW * 5) / 4);
   const rowH = cardH + GAP;
   const rows = Math.ceil(props.count / cols);
   const firstRow = Math.max(0, Math.min(Math.max(rows - 1, 0), Math.floor(scrollTop / rowH) - 2));
   const lastRow = Math.min(rows, firstRow + Math.ceil((size.height || 600) / rowH) + 3);
 
-  // 一行一个 flex 容器，高度写死 cardH —— 卡片里的文字再多也撑不高这一行。
   const lineItems: ReactNode[] = [];
   for (let row = firstRow; row < lastRow; row += 1) {
     const cells: ReactNode[] = [];
@@ -202,7 +216,7 @@ function VirtualGrid(props: {
   return (
     <div
       ref={box}
-      className="min-h-0 flex-1 overflow-y-auto pb-4"
+      className="min-h-0 flex-1 overflow-y-auto pb-5 pr-1"
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
         if (props.ready) props.scrollStore.current[props.stateKey] = top;
@@ -250,24 +264,45 @@ export const LibraryTab = memo(function LibraryTab(props: {
     done: number;
     failed: number;
   } | null>(null);
+  const [favorites, setFavorites] = useState<Set<string>>(() => new Set());
+  const [onlyFavorite, setOnlyFavorite] = useState(false);
   const scrollStore = useRef<Record<string, number>>({});
   const requestId = useRef(0);
 
   const serverKey = `${mode}|${debounced}|${kind}|${author}|${sort}|${loose}`;
-  const viewKey = mode === "authors" ? `${serverKey}|${hideSmall}` : serverKey;
+  const viewKey = mode === "authors" ? `${serverKey}|${hideSmall}` : `${serverKey}|${onlyFavorite}`;
 
-  // 作者视角下可以藏掉只攒了一两个作品的作者（全量已拉完，前端筛就行）
   const shown = useMemo(() => {
-    if (mode !== "authors" || !hideSmall) return items;
-    return items.filter((item) => !("works" in item) || (item as LibraryAuthor).works > 2);
-  }, [items, mode, hideSmall]);
+    let list = items;
+    if (mode === "works" && onlyFavorite) {
+      list = list.filter((item) => "work_id" in item && favorites.has(item.work_id));
+    }
+    if (mode === "authors" && hideSmall) {
+      list = list.filter((item) => !("works" in item) || (item as LibraryAuthor).works > 2);
+    }
+    return list;
+  }, [items, mode, hideSmall, onlyFavorite, favorites]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 260);
     return () => clearTimeout(timer);
   }, [query]);
 
-  // 后台抽帧进度（工作进程写的状态文件），每 2 秒看一眼。
+  useEffect(() => {
+    if (!props.active) return;
+    let alive = true;
+    api
+      .favorites()
+      .then((data) => {
+        if (alive) setFavorites(new Set(data.work_ids));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [props.active, props.refreshKey]);
+
+  // 后台抽帧进度，每 2 秒轮询
   useEffect(() => {
     const bridge = (
       window as unknown as {
@@ -312,7 +347,7 @@ export const LibraryTab = memo(function LibraryTab(props: {
         sort,
         loose: mode === "works" ? loose : false,
         offset: 0,
-        limit: 0, // 全量一次拉完，前端自己用 CSS 延迟渲染
+        limit: 0,
       });
       if (id !== requestId.current) return;
       setTotal(page.total);
@@ -325,7 +360,6 @@ export const LibraryTab = memo(function LibraryTab(props: {
     }
   }, [debounced, kind, mode, author, sort, loose, props.onError, serverKey]);
 
-  // 切页/切模式/改搜索/任务跑完都从头拉；离开这个页签就不必拉
   useEffect(() => {
     if (props.active) load().catch(() => {});
   }, [props.active, props.refreshKey, load]);
@@ -336,13 +370,36 @@ export const LibraryTab = memo(function LibraryTab(props: {
     setAuthor(name);
     setReturnToAuthors(fromAuthors);
   }, []);
+
   const backToAuthors = useCallback(() => {
     setMode("authors");
     setAuthor("");
     setReturnToAuthors(false);
   }, []);
 
-  // 手动把「所有纯视频作品」的封面首帧抽出来存缓存；已缓存的主进程会跳过。
+  const toggleFavorite = useCallback(
+    async (workId: string, favorite: boolean) => {
+      setFavorites((prev) => {
+        const next = new Set(prev);
+        if (favorite) next.add(workId);
+        else next.delete(workId);
+        return next;
+      });
+      try {
+        await api.setFavorite(workId, favorite);
+      } catch (error) {
+        setFavorites((prev) => {
+          const next = new Set(prev);
+          if (favorite) next.delete(workId);
+          else next.add(workId);
+          return next;
+        });
+        props.onError((error as Error).message);
+      }
+    },
+    [props.onError],
+  );
+
   const warmVideoThumbs = useCallback(async () => {
     if (warm.running) return;
     setWarm({ running: true, message: "正在读取视频列表…" });
@@ -378,15 +435,14 @@ export const LibraryTab = memo(function LibraryTab(props: {
       setWarm({
         running: false,
         message: result.queued
-          ? `已交给后台抽取 ${result.queued} 张（跳过已缓存 ${result.skipped} 张），可以继续用，封面会陆续出现`
-          : `没有需要新抽的，已缓存跳过 ${result.skipped} 张`,
+          ? `后台抽取 ${result.queued} 张（跳过 ${result.skipped} 张）`
+          : `已全部缓存（${result.skipped} 张）`,
       });
     } catch (error) {
       setWarm({ running: false, message: (error as Error).message });
     }
   }, [warm.running]);
 
-  // 作品表双击 → 切到这里并直接打开详情（同样不开资源管理器）
   const focusNonce = props.focus?.nonce ?? 0;
   useEffect(() => {
     const workId = props.focus?.workId;
@@ -407,12 +463,18 @@ export const LibraryTab = memo(function LibraryTab(props: {
       const item = shown[index];
       if (!item) return null;
       return "work_id" in item ? (
-        <WorkCard key={item.work_id} item={item} onOpen={setDetail} />
+        <WorkCard
+          key={item.work_id}
+          item={item}
+          favorite={favorites.has(item.work_id)}
+          onOpen={setDetail}
+          onToggleFavorite={toggleFavorite}
+        />
       ) : (
         <AuthorCard key={item.name} item={item} onOpen={(name) => showAuthor(name, true)} />
       );
     },
-    [shown, showAuthor],
+    [shown, showAuthor, favorites, toggleFavorite],
   );
 
   const warmActive = Boolean(warm.running || (warmStatus?.pending ?? 0) > 0);
@@ -421,16 +483,32 @@ export const LibraryTab = memo(function LibraryTab(props: {
   const warmPercent = warmTotal > 0 ? Math.min(100, Math.round((warmDone / warmTotal) * 100)) : 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-5 pt-4">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 pb-3">
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={mode === "works" ? "搜标题或作者" : "搜作者"}
-          className="w-56 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[13px] outline-none placeholder:text-zinc-400 focus:border-indigo-400 dark:border-zinc-800 dark:bg-zinc-900"
-        />
+    <div className="flex min-h-0 flex-1 flex-col px-4 pt-3">
+      {/* 极简统一筛选栏 */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 pb-4">
+        <div className="relative w-56">
+          <IconSearch
+            size={13}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+          />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={mode === "works" ? "搜标题或作者…" : "搜作者…"}
+            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] py-1.5 pl-8 pr-7 text-[12.5px] outline-none transition placeholder:text-zinc-500 focus:border-emerald-500/60"
+          />
+          {query && (
+            <button
+              onClick={() => setQuery("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+            >
+              <IconX size={12} />
+            </button>
+          )}
+        </div>
 
-        <div className="flex overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800">
+        {/* 分段控件：作品 / 作者 */}
+        <div className="flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5">
           {(
             [
               ["works", "作品"],
@@ -444,10 +522,10 @@ export const LibraryTab = memo(function LibraryTab(props: {
                 setAuthor("");
                 setReturnToAuthors(false);
               }}
-              className={`px-3 py-1.5 text-[13px] transition ${
+              className={`rounded-md px-2.5 py-1 text-[12px] transition ${
                 mode === value
-                  ? "bg-indigo-500 text-white"
-                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  ? "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
+                  : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
               }`}
             >
               {label}
@@ -456,84 +534,99 @@ export const LibraryTab = memo(function LibraryTab(props: {
         </div>
 
         {mode === "works" && (
-          <div className="flex gap-1">
-            {(
-              [
-                ["all", "全部"],
-                ["video", "视频"],
-                ["album", "图集"],
-              ] as [Kind, string][]
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                onClick={() => setKind(value)}
-                className={`rounded-lg px-2.5 py-1.5 text-[13px] transition ${
-                  kind === value
-                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <>
+            <div className="flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5">
+              {(
+                [
+                  ["all", "全部"],
+                  ["video", "视频"],
+                  ["album", "图集"],
+                ] as [Kind, string][]
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  onClick={() => setKind(value)}
+                  className={`rounded-md px-2.5 py-1 text-[12px] transition ${
+                    kind === value
+                      ? "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
+                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={() => setOnlyFavorite((value) => !value)}
+              title="只显示已收藏的作品"
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
+                onlyFavorite
+                  ? "border-rose-500/35 bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              <IconHeart size={12} filled={onlyFavorite} />
+              <span>仅收藏</span>
+            </button>
+
             <button
               onClick={() => setLoose((value) => !value)}
               title="只显示还在 视频/ 和 图集/ 里的作品（还没进 作者/ 目录）"
-              className={`rounded-lg px-2.5 py-1.5 text-[13px] transition ${
+              className={`rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
                 loose
-                  ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
               }`}
             >
-              {loose ? "✓ 只看未归类" : "只看未归类"}
+              未归类
             </button>
-          </div>
+          </>
         )}
 
         {mode === "authors" && (
-          <div className="flex gap-1">
-            {(
-              [
-                ["works", "作品数量"],
-                ["updated", "最后更新"],
-              ] as [Sort, string][]
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                onClick={() => setSort(value)}
-                title={value === "works" ? "作品多的排前面" : "最近有更新的排前面"}
-                className={`rounded-lg px-2.5 py-1.5 text-[13px] transition ${
-                  sort === value
-                    ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {mode === "authors" && (
-          <button
-            onClick={() => setHideSmall((value) => !value)}
-            title="只保留有 3 个及以上作品的作者"
-            className={`rounded-lg px-2.5 py-1.5 text-[13px] transition ${
-              hideSmall
-                ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-            }`}
-          >
-            {hideSmall ? "✓ 隐藏 ≤2 个作品" : "隐藏 ≤2 个作品"}
-          </button>
+          <>
+            <div className="flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5">
+              {(
+                [
+                  ["works", "作品数量"],
+                  ["updated", "最后更新"],
+                ] as [Sort, string][]
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  onClick={() => setSort(value)}
+                  className={`rounded-md px-2.5 py-1 text-[12px] transition ${
+                    sort === value
+                      ? "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
+                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => setHideSmall((value) => !value)}
+              title="只保留有 3 个及以上作品的作者"
+              className={`rounded-lg border px-2.5 py-1.5 text-[12px] transition ${
+                hideSmall
+                  ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              隐藏 ≤2 作品
+            </button>
+          </>
         )}
 
         {mode === "works" && author && returnToAuthors && (
           <button
             onClick={backToAuthors}
-            className="flex items-center gap-1 rounded-full border border-indigo-300 px-2.5 py-1 text-[12px] text-indigo-600 hover:bg-indigo-500/10 dark:border-indigo-700 dark:text-indigo-300"
+            className="flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[12px] text-emerald-600 transition hover:bg-emerald-500/20 dark:text-emerald-300"
           >
-            ← 返回作者列表
+            <IconArrowLeft size={12} />
+            <span>作者列表</span>
           </button>
         )}
 
@@ -543,64 +636,63 @@ export const LibraryTab = memo(function LibraryTab(props: {
               setAuthor("");
               setReturnToAuthors(false);
             }}
-            className="flex items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-1 text-[12px] text-indigo-600 dark:text-indigo-300"
+            className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[12px] text-emerald-600 dark:text-emerald-300"
           >
-            {author}
-            <span className="opacity-60">×</span>
+            <span>@{author}</span>
+            <IconX size={11} className="opacity-70" />
           </button>
         )}
 
-        <span className="ml-auto text-[12px] text-zinc-500 tabular">
-          {loading
-            ? "读取中…"
-            : mode === "works"
-              ? `共 ${total} 个作品`
-              : `共 ${shown.length} 位作者`}
-        </span>
-        {warmActive ? (
-          <div className="flex items-center gap-2">
-            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
-              <div
-                className="h-full rounded-full bg-indigo-500 transition-all"
-                style={{ width: `${warmPercent}%` }}
-              />
+        <div className="ml-auto flex items-center gap-2">
+          <span className="text-[11.5px] text-zinc-500 tabular">
+            {loading
+              ? "读取中…"
+              : mode === "works"
+                ? `${onlyFavorite ? shown.length : total} 作品`
+                : `${shown.length} 作者`}
+          </span>
+
+          {warmActive ? (
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1">
+              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-500/20">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${warmPercent}%` }}
+                />
+              </div>
+              <span className="text-[11px] text-zinc-500 tabular">
+                {warmDone}/{warmTotal}
+              </span>
             </div>
-            <span className="text-[11px] text-zinc-500 tabular">
-              {warmDone}/{warmTotal}
-            </span>
-          </div>
-        ) : (
-          (warm.message || (warmStatus?.total ?? 0) > 0) && (
-            <span className="text-[12px] text-zinc-500">
-              {warmStatus && warmStatus.total > 0
-                ? `抽帧完成：成功 ${warmStatus.done}，失败 ${warmStatus.failed}`
-                : warm.message}
-            </span>
-          )
-        )}
-        <button
-          onClick={warmVideoThumbs}
-          disabled={warm.running || (warmStatus?.pending ?? 0) > 0}
-          title="把所有纯视频作品的封面首帧抽出来存到缓存，浏览时不再等"
-          className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] text-zinc-600 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
-        >
-          {warm.running
-            ? "提交中…"
-            : (warmStatus?.pending ?? 0) > 0
-              ? `后台抽帧中（${warmStatus?.pending}）`
-              : "抽视频首帧"}
-        </button>
-        <button
-          onClick={() => load().catch(() => {})}
-          className="rounded-lg border border-zinc-200 px-3 py-1.5 text-[13px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
-        >
-          重新扫描
-        </button>
+          ) : (
+            <button
+              onClick={warmVideoThumbs}
+              disabled={warm.running || (warmStatus?.pending ?? 0) > 0}
+              title={warm.message || "把所有纯视频作品的封面首帧抽出来存到缓存，浏览时不再等"}
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] text-zinc-500 transition hover:bg-[var(--surface-hover)] hover:text-zinc-900 disabled:opacity-45 dark:text-zinc-400 dark:hover:text-zinc-100"
+            >
+              <IconFilm size={13} />
+              <span>抽首帧</span>
+            </button>
+          )}
+
+          <button
+            onClick={() => load().catch(() => {})}
+            title="重新扫描本地下载目录"
+            className="flex h-[30px] w-[30px] items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-zinc-500 transition hover:bg-[var(--surface-hover)] hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            <IconRefresh size={13} />
+          </button>
+        </div>
       </div>
 
       {shown.length === 0 && !loading ? (
-        <div className="flex h-40 items-center justify-center text-[13px] text-zinc-500">
-          {mode === "authors" && hideSmall ? "没有 3 个作品以上的作者" : "这里还没有内容，先下载一些作品吧"}
+        <div className="flex h-48 items-center justify-center text-[13px] text-zinc-500">
+          {mode === "authors" && hideSmall
+            ? "没有 3 个作品以上的作者"
+            : onlyFavorite
+              ? "还没有收藏的作品，点击卡片右下角心形即可收藏"
+              : "这里还没有内容，先下载一些作品吧"}
         </div>
       ) : (
         <VirtualGrid
@@ -616,6 +708,8 @@ export const LibraryTab = memo(function LibraryTab(props: {
       {detail && (
         <DetailModal
           item={detail}
+          favorite={favorites.has(detail.work_id)}
+          onToggleFavorite={(favorite) => toggleFavorite(detail.work_id, favorite)}
           onClose={() => setDetail(null)}
           onAuthor={(name) => {
             setDetail(null);
@@ -637,44 +731,77 @@ export const LibraryTab = memo(function LibraryTab(props: {
   );
 });
 
-// 卡片用 memo 包一层：滚动时每帧都会重算要显示哪几行，
-// 没变过的卡片就不用跟着重新渲染。
+/* ---------------------------------- 风格一：全出血海报卡片 ---------------------------------- */
+
 const WorkCard = memo(function WorkCard(props: {
   item: LibraryItem;
+  favorite: boolean;
   onOpen: (item: LibraryItem) => void;
+  onToggleFavorite: (workId: string, favorite: boolean) => void;
 }) {
   const { item } = props;
   return (
     <div
-      className="group flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:-translate-y-0.5 hover:border-indigo-400 hover:shadow-lg hover:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900/40"
+      className="group relative h-full cursor-pointer overflow-hidden rounded-xl bg-zinc-200 ring-1 ring-inset ring-black/8 transition duration-200 hover:-translate-y-0.5 hover:ring-emerald-400/60 hover:shadow-xl hover:shadow-black/30 dark:bg-zinc-900 dark:ring-white/8"
       style={{ contain: "layout paint" }}
       onClick={() => props.onOpen(item)}
     >
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-zinc-100 dark:bg-zinc-800">
-        <Cover
-          path={item.cover}
-          workId={item.work_id}
-          className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-          alt={item.title}
-        />
-        <span className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] text-white backdrop-blur">
-          {item.kind === "album" ? `图集 ${item.files}` : "视频"}
+      <Cover
+        path={item.cover}
+        workId={item.work_id}
+        className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
+        alt={item.title}
+      />
+
+      {/* 左上角极简毛玻璃角标 */}
+      {item.kind === "album" ? (
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md tabular">
+          <IconLayers size={11} />
+          <span>{item.files}</span>
         </span>
-        {item.kind === "video" && (
-          <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
-              ▶
-            </span>
+      ) : (
+        <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md bg-black/55 text-white backdrop-blur-md">
+          <IconPlay size={11} />
+        </span>
+      )}
+
+      {/* 视频中央悬浮播放提示 */}
+      {item.kind === "video" && (
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition duration-200 group-hover:opacity-100">
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md">
+            <IconPlay size={16} className="translate-x-[1px]" />
           </span>
-        )}
-      </div>
-      <div className="shrink-0 overflow-hidden px-2 py-1.5" style={{ height: TEXT_H }}>
-        <p className="line-clamp-2 text-[12.5px] leading-snug" title={item.title}>
-          {item.title}
-        </p>
-        <p className="mt-1 truncate text-[11px] text-zinc-500">
-          {item.author || "未知作者"} · {formatSize(item.size)}
-        </p>
+        </span>
+      )}
+
+      {/* 底部暗色渐隐信息层 + 一键收藏心形 */}
+      <div className="absolute inset-x-0 bottom-0 flex items-end gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2.5 pb-2.5 pt-10">
+        <div className="min-w-0 flex-1">
+          <p
+            className="truncate text-[12.5px] font-medium leading-snug text-white drop-shadow-sm"
+            title={item.title}
+          >
+            {item.title}
+          </p>
+          <p className="mt-0.5 truncate text-[11px] text-zinc-300/90">
+            @{item.author || "未知作者"} · {formatSize(item.size)}
+          </p>
+        </div>
+
+        <button
+          onClick={(event) => {
+            event.stopPropagation();
+            props.onToggleFavorite(item.work_id, !props.favorite);
+          }}
+          title={props.favorite ? "取消收藏" : "收藏"}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition ${
+            props.favorite
+              ? "bg-rose-500/25 text-rose-400 hover:bg-rose-500/40"
+              : "bg-black/35 text-white/80 opacity-0 hover:bg-black/60 hover:text-white group-hover:opacity-100"
+          }`}
+        >
+          <IconHeart size={13} filled={props.favorite} />
+        </button>
       </div>
     </div>
   );
@@ -687,36 +814,31 @@ const AuthorCard = memo(function AuthorCard(props: {
   const { item } = props;
   const kindText =
     [
-      item.videos ? `${item.videos} 个视频` : "",
-      item.albums ? `${item.albums} 个图集` : "",
+      item.videos ? `${item.videos} 视频` : "",
+      item.albums ? `${item.albums} 图集` : "",
     ]
       .filter(Boolean)
-      .join(" · ") || "0 个作品";
+      .join(" · ") || "0 作品";
   return (
     <div
-      className="group flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:-translate-y-0.5 hover:border-indigo-400 hover:shadow-lg hover:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900/40"
+      className="group relative h-full cursor-pointer overflow-hidden rounded-xl bg-zinc-200 ring-1 ring-inset ring-black/8 transition duration-200 hover:-translate-y-0.5 hover:ring-emerald-400/60 hover:shadow-xl hover:shadow-black/30 dark:bg-zinc-900 dark:ring-white/8"
       style={{ contain: "layout paint" }}
       onClick={() => props.onOpen(item.name)}
     >
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-zinc-100 dark:bg-zinc-800">
-        <Cover
-          path={item.cover}
-          workId={item.cover_work_id}
-          className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-          alt={item.name}
-        />
-        <span className="absolute right-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] text-white backdrop-blur">
-          {item.works} 个作品
-        </span>
-        <span className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-black/55 px-2 py-1 text-center text-[11px] text-white opacity-0 backdrop-blur transition group-hover:opacity-100">
-          在应用内查看 TA 的作品
-        </span>
-      </div>
-      <div className="shrink-0 overflow-hidden px-2 py-1.5" style={{ height: TEXT_H }}>
-        <p className="truncate text-[12.5px] font-medium" title={item.name}>
+      <Cover
+        path={item.cover}
+        workId={item.cover_work_id}
+        className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
+        alt={item.name}
+      />
+      <span className="absolute right-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md tabular">
+        {item.works} 作品
+      </span>
+      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2.5 pb-2.5 pt-10">
+        <p className="truncate text-[13px] font-medium text-white drop-shadow-sm" title={item.name}>
           {item.name}
         </p>
-        <p className="mt-1 truncate text-[11px] text-zinc-500">
+        <p className="mt-0.5 truncate text-[11px] text-zinc-300/90">
           {kindText} · {formatSize(item.size)}
         </p>
       </div>
@@ -724,17 +846,30 @@ const AuthorCard = memo(function AuthorCard(props: {
   );
 });
 
+/* ---------------------------------- 宽屏左右分栏详情弹窗 ---------------------------------- */
+
 function DetailModal(props: {
   item: LibraryItem;
+  favorite: boolean;
+  onToggleFavorite: (favorite: boolean) => void;
   onClose: () => void;
   onAuthor: (name: string) => void;
   onZoom: (files: string[], index: number) => void;
 }) {
   const { item } = props;
   const images = item.items.filter((file) => IMAGE_EXT.test(file.name)).map((file) => file.path);
-  const video = item.kind === "video" ? item.items[0]?.path : "";
+  const videos = item.items.filter((file) => VIDEO_EXT.test(file.name)).map((file) => file.path);
+  const audios = item.items.filter((file) => AUDIO_EXT.test(file.name)).map((file) => file.path);
+  const soleVideo = item.kind === "video" ? item.items[0]?.path : "";
+  const hasMedia = images.length > 0 || videos.length > 0 || audios.length > 0;
+  // 标签只描述实际存在的文件：图集里的 mp4 是动图，配乐是音频，不能都算成"张"
+  const parts = [
+    images.length > 0 ? `${images.length} 图` : "",
+    videos.length > 0 ? `${videos.length} 动图` : "",
+    audios.length > 0 ? `${audios.length} 音频` : "",
+  ].filter(Boolean);
+  const tag = soleVideo ? "视频" : parts.length > 0 ? parts.join(" · ") : `${item.files} 个文件`;
 
-  // 关窗回调每次渲染都是新函数，用 ref 存住，Esc 监听只注册一次
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
   useEffect(() => {
@@ -747,80 +882,175 @@ function DetailModal(props: {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-5 backdrop-blur-md"
       onClick={props.onClose}
     >
       <div
-        className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+        className="flex h-[84vh] w-full max-w-6xl overflow-hidden rounded-2xl border border-[var(--surface-border-strong)] bg-[var(--surface-elevated)] shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start gap-4 border-b border-zinc-200 p-4 dark:border-zinc-800">
-          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800">
-            <Cover path={item.cover} workId={item.work_id} className="h-full w-full object-cover" />
+        {/* 左侧媒体大舞台 */}
+        <div className="flex min-w-0 flex-1 flex-col bg-black/95">
+          {soleVideo ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center p-3">
+              <video
+                key={soleVideo}
+                className="max-h-full max-w-full rounded-lg bg-black"
+                src={fileUrl(soleVideo)}
+                poster={IMAGE_EXT.test(item.cover) ? fileUrl(item.cover) : undefined}
+                preload="metadata"
+                controls
+                autoPlay
+              />
+            </div>
+          ) : hasMedia ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {images.length > 0 && (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(145px,1fr))] gap-2.5">
+                {images.map((path, index) => (
+                  <button
+                    key={path}
+                    onClick={() => props.onZoom(images, index)}
+                    className="group relative overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/10 transition hover:ring-emerald-400/60"
+                    title="点击查看大图"
+                  >
+                    <img
+                      src={fileUrl(path)}
+                      alt=""
+                      loading="lazy"
+                      draggable={false}
+                      className="aspect-[4/5] w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                    <span className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white/80 tabular backdrop-blur">
+                      {index + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              )}
+
+              {/* 图集里夹的实况动图 / 配乐：原地能播，不用另开播放器 */}
+              {videos.length > 0 && (
+                <section className="mt-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-400">
+                    动图 · {videos.length}
+                  </div>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
+                    {videos.map((path) => (
+                      <div
+                        key={path}
+                        className="overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
+                      >
+                        <video
+                          src={fileUrl(path)}
+                          controls
+                          loop
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="aspect-[4/5] w-full bg-black object-cover"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {audios.length > 0 && (
+                <section className="mt-4">
+                  <div className="mb-2 text-[11.5px] font-medium text-zinc-400">
+                    音频 · {audios.length}
+                  </div>
+                  <div className="space-y-1.5">
+                    {audios.map((path) => (
+                      <audio
+                        key={path}
+                        src={fileUrl(path)}
+                        controls
+                        preload="metadata"
+                        className="w-full"
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto p-5">
+              <ul className="space-y-1 text-[12.5px] text-zinc-400">
+                {item.items.map((file) => (
+                  <li key={file.path} className="truncate rounded px-2 py-1 hover:bg-white/5">
+                    {file.name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        {/* 右侧信息与操作栏 */}
+        <div className="flex w-[300px] shrink-0 flex-col border-l border-[var(--surface-border)] bg-[var(--surface-elevated)] p-5">
+          <div className="flex items-start justify-between gap-2">
+            <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+              {tag}
+            </span>
+            <button
+              onClick={props.onClose}
+              className="rounded-lg p-1 text-zinc-400 transition hover:bg-[var(--surface-hover)] hover:text-zinc-200"
+              title="关闭 (Esc)"
+            >
+              <IconX size={16} />
+            </button>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-[15px] font-medium leading-snug">{item.title}</p>
-            <p className="mt-1 text-[12px] text-zinc-500">
-              {item.kind === "album" ? `图集 ${item.files} 张` : "视频"} · {formatSize(item.size)} ·{" "}
-              {formatTime(item.mtime)}
-            </p>
+
+          <h3 className="mt-3 text-[14.5px] font-medium leading-relaxed break-words">
+            {item.title}
+          </h3>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             {item.author && (
               <button
                 onClick={() => props.onAuthor(item.author)}
-                className="mt-2 rounded-full bg-indigo-500/15 px-2.5 py-1 text-[12px] text-indigo-600 hover:bg-indigo-500/25 dark:text-indigo-300"
+                className="rounded-full bg-emerald-500/15 px-3 py-1 text-[12px] font-medium text-emerald-600 transition hover:bg-emerald-500/25 dark:text-emerald-300"
               >
-                {item.author}
+                @{item.author}
               </button>
             )}
+            <button
+              onClick={() => props.onToggleFavorite(!props.favorite)}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition ${
+                props.favorite
+                  ? "bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 dark:text-rose-300"
+                  : "bg-[var(--surface-hover)] text-zinc-500 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+              }`}
+            >
+              <IconHeart size={12} filled={props.favorite} />
+              <span>{props.favorite ? "已收藏" : "收藏"}</span>
+            </button>
           </div>
-          <button
-            onClick={props.onClose}
-            className="rounded-lg px-2 py-1 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-          >
-            ×
-          </button>
-        </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          {video && (
-            <video
-              key={video}
-              className="mx-auto max-h-[62vh] w-full rounded-xl bg-black"
-              src={fileUrl(video)}
-              poster={IMAGE_EXT.test(item.cover) ? fileUrl(item.cover) : undefined}
-              preload="metadata"
-              controls
-              autoPlay
-            />
-          )}
-          {images.length > 0 && (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
-              {images.map((path, index) => (
-                <button
-                  key={path}
-                  onClick={() => props.onZoom(images, index)}
-                  className="group overflow-hidden rounded-lg bg-zinc-100 dark:bg-zinc-800"
-                  title="在应用内查看大图"
-                >
-                  <img
-                    src={fileUrl(path)}
-                    alt=""
-                    loading="lazy"
-                    draggable={false}
-                    className="aspect-square w-full object-cover transition group-hover:scale-105"
-                  />
-                </button>
-              ))}
+          <div className="mt-5 space-y-2.5 border-t border-[var(--surface-border)] pt-4 text-[12px]">
+            <div className="flex justify-between">
+              <span className="text-zinc-500">文件体积</span>
+              <span className="tabular">{formatSize(item.size)}</span>
             </div>
-          )}
-          {!video && !images.length && (
-            <ul className="space-y-1 text-[12.5px] text-zinc-500">
-              {item.items.map((file) => (
-                <li key={file.path} className="truncate rounded px-2 py-1">
-                  {file.name}
-                </li>
-              ))}
-            </ul>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">文件数量</span>
+              <span className="tabular">{item.files} 个</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">更新时间</span>
+              <span className="tabular">{formatTime(item.mtime)}</span>
+            </div>
+          </div>
+
+          {images.length > 0 && (
+            <button
+              onClick={() => props.onZoom(images, 0)}
+              className="mt-auto w-full rounded-xl bg-emerald-600 py-2 text-[12.5px] font-medium text-white transition hover:bg-emerald-500"
+            >
+              全屏看图（共 {images.length} 张）
+            </button>
           )}
         </div>
       </div>
@@ -828,48 +1058,60 @@ function DetailModal(props: {
   );
 }
 
-/** 应用内看图：左右切换、Esc 关闭，不打开系统图片查看器。 */
+/* ---------------------------------- 带缩略图胶片条的看图器 ---------------------------------- */
+
 function Lightbox(props: {
   files: string[];
   index: number;
   onIndex: (index: number) => void;
   onClose: () => void;
 }) {
-  const { files, index } = props;
+  const { files, index, onIndex, onClose } = props;
   const total = files.length;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
-      if (event.key === "ArrowLeft" && index > 0) props.onIndex(index - 1);
-      if (event.key === "ArrowRight" && index < total - 1) props.onIndex(index + 1);
+      if (event.key === "Escape") onClose();
+      if (event.key === "ArrowLeft" && index > 0) onIndex(index - 1);
+      if (event.key === "ArrowRight" && index < total - 1) onIndex(index + 1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props, index, total]);
+  }, [onClose, onIndex, index, total]);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/85" onClick={props.onClose}>
-      <div className="flex items-center justify-between px-5 py-3 text-[12.5px] text-zinc-300">
-        <span className="tabular">
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-md"
+      onClick={onClose}
+      onWheel={(event) => {
+        if (event.deltaY > 0 && index < total - 1) onIndex(index + 1);
+        else if (event.deltaY < 0 && index > 0) onIndex(index - 1);
+      }}
+    >
+      <div className="flex shrink-0 items-center justify-between px-5 py-3 text-[12.5px] text-zinc-300">
+        <span className="rounded-full bg-white/10 px-2.5 py-0.5 tabular">
           {index + 1} / {total}
         </span>
         <span className="truncate px-4 opacity-70">{files[index].split(/[\\/]/).pop()}</span>
-        <button className="rounded-lg px-2 py-1 hover:bg-white/10" onClick={props.onClose}>
-          关闭
+        <button
+          className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-zinc-200 transition hover:bg-white/20"
+          onClick={onClose}
+        >
+          <IconX size={13} />
+          <span>关闭</span>
         </button>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-14 pb-5">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-3">
         {index > 0 && (
           <button
             onClick={(event) => {
               event.stopPropagation();
-              props.onIndex(index - 1);
+              onIndex(index - 1);
             }}
-            className="absolute left-3 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-xl text-white hover:bg-white/20"
+            className="absolute left-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20"
           >
-            ‹
+            <IconChevronLeft size={20} />
           </button>
         )}
         <img
@@ -883,14 +1125,41 @@ function Lightbox(props: {
           <button
             onClick={(event) => {
               event.stopPropagation();
-              props.onIndex(index + 1);
+              onIndex(index + 1);
             }}
-            className="absolute right-3 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-xl text-white hover:bg-white/20"
+            className="absolute right-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20"
           >
-            ›
+            <IconChevronRight size={20} />
           </button>
         )}
       </div>
+
+      {total > 1 && (
+        <div
+          className="flex shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-6 pb-4 pt-1"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {files.map((path, i) => (
+            <button
+              key={path}
+              onClick={() => onIndex(i)}
+              className={`h-12 w-10 shrink-0 overflow-hidden rounded-md transition ${
+                i === index
+                  ? "ring-2 ring-emerald-400 opacity-100 scale-105"
+                  : "opacity-45 hover:opacity-80"
+              }`}
+            >
+              <img
+                src={fileUrl(path)}
+                alt=""
+                loading="lazy"
+                draggable={false}
+                className="h-full w-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
