@@ -1,24 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LibraryTab } from "./Library";
+import {
+  LibraryTab,
+  type LibraryFilter,
+  type LibrarySidebarMeta,
+} from "./Library";
 import {
   IconBookmark,
   IconDownload,
+  IconFilm,
   IconFolderOpen,
   IconFolderTree,
+  IconGrid,
+  IconHeart,
+  IconInbox,
+  IconLayers,
   IconLogo,
   IconMoon,
+  IconMoreHorizontal,
   IconPanelLeft,
+  IconPlay,
   IconRefresh,
   IconSearch,
   IconSettings,
   IconStop,
   IconSun,
   IconTerminal,
+  IconUsers,
   IconX,
 } from "./Icons";
 import {
   api,
-  formatTime,
   limitText,
   type Bootstrap,
   type Collection,
@@ -26,7 +37,6 @@ import {
   type Settings,
   type TaskItem,
   type TaskState,
-  type Work,
 } from "./api";
 
 const EMPTY_TASK: TaskState = {
@@ -39,6 +49,14 @@ const EMPTY_TASK: TaskState = {
   items: [],
   log_cursor: 0,
   item_cursor: 0,
+};
+
+const DEFAULT_FILTER: LibraryFilter = {
+  mode: "works",
+  kind: "all",
+  onlyFavorite: false,
+  loose: false,
+  author: "",
 };
 
 const ITEM_STYLE: Record<string, { label: string; chip: string }> = {
@@ -56,7 +74,7 @@ const LEVEL_STYLE: Record<string, string> = {
   err: "text-rose-600 dark:text-rose-400",
 };
 
-type TabKey = "works" | "tasks" | "library";
+type TabKey = "library" | "downloads";
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -66,30 +84,24 @@ export default function App() {
   const [task, setTask] = useState<TaskState>(EMPTY_TASK);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [items, setItems] = useState<TaskItem[]>([]);
-  const [works, setWorks] = useState<Work[]>([]);
-  const [worksTotal, setWorksTotal] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [collectionQuery, setCollectionQuery] = useState("");
   const [tab, setTab] = useState<TabKey>("library");
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [focusWork, setFocusWork] = useState<{ workId: string; nonce: number } | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [warmTrigger, setWarmTrigger] = useState(0);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>(DEFAULT_FILTER);
+  const [libraryMeta, setLibraryMeta] = useState<LibrarySidebarMeta>({
+    totalWorks: 0,
+    favoriteCount: 0,
+    topAuthors: [],
+  });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const cursors = useRef({ log: 0, items: 0 });
   const wasRunning = useRef(false);
-  const pageSize = boot?.limits.page_size ?? 300;
-
-  const loadWorks = useCallback(async () => {
-    const data = await api.works(debouncedQuery, offset, pageSize);
-    setWorks(data.works);
-    setWorksTotal(data.total);
-  }, [debouncedQuery, offset, pageSize]);
 
   const loadBootstrap = useCallback(async () => {
     const data = await api.bootstrap();
@@ -101,19 +113,9 @@ export default function App() {
     return data;
   }, []);
 
-  const reload = useCallback(async () => {
-    try {
-      await loadBootstrap();
-      await loadWorks();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [loadBootstrap, loadWorks]);
-
-  // 首次启动
   useEffect(() => {
-    reload();
-  }, [reload]);
+    loadBootstrap().catch((e) => setError((e as Error).message));
+  }, [loadBootstrap]);
 
   // 任务轮询：日志/进度/条目增量拉取
   useEffect(() => {
@@ -132,7 +134,6 @@ export default function App() {
         cursors.current = { log: next.log_cursor, items: next.item_cursor };
         if (wasRunning.current && !next.running) {
           loadBootstrap().catch(() => {});
-          loadWorks().catch(() => {});
           setLibraryRefresh((value) => value + 1);
         }
         wasRunning.current = next.running;
@@ -146,21 +147,7 @@ export default function App() {
       alive = false;
       window.clearInterval(id);
     };
-  }, [loadBootstrap, loadWorks]);
-
-  // 搜索防抖
-  useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
-    return () => window.clearTimeout(id);
-  }, [query]);
-
-  useEffect(() => {
-    setOffset(0);
-  }, [debouncedQuery]);
-
-  useEffect(() => {
-    if (tab === "works") loadWorks().catch((e) => setError(e.message));
-  }, [tab, loadWorks]);
+  }, [loadBootstrap]);
 
   // 主题跟随设置，并同步给 Electron 原生标题栏覆盖色
   useEffect(() => {
@@ -202,20 +189,24 @@ export default function App() {
   const refresh = () => run(() => api.post("/api/refresh"));
   const download = () => {
     if (!selected) {
-      setError("请先在左侧选择一个收藏夹。");
+      setTab("downloads");
+      setError("请先在左侧选择一个要下载的收藏夹。");
       return;
     }
     setItems([]);
-    setTab("tasks");
+    setTab("downloads");
     run(() => api.post("/api/download", { collection_id: selected }));
   };
   const stop = () => run(() => api.post("/api/stop"));
   const reorg = () => run(() => api.post("/api/reorg"));
   const openOutput = () => run(() => api.post("/api/open", { path: "output" }));
-  const openWork = (work: Work) => {
-    // 一律在应用内看：切到资料库并直接打开这个作品的详情，不再拉资源管理器
-    setFocusWork({ workId: work.work_id, nonce: Date.now() });
+  const rescanLibrary = () => {
     setTab("library");
+    setLibraryRefresh((v) => v + 1);
+  };
+  const triggerWarmThumbs = () => {
+    setTab("library");
+    setWarmTrigger((v) => v + 1);
   };
 
   async function saveSettings(next: Settings) {
@@ -223,7 +214,7 @@ export default function App() {
       const data = await api.post<{ settings: Settings }>("/api/settings", next);
       setSettings(data.settings);
       setShowSettings(false);
-      await loadWorks();
+      setLibraryRefresh((v) => v + 1);
     }, "保存设置失败");
   }
 
@@ -257,6 +248,7 @@ export default function App() {
         running={running}
         busy={busy}
         canDownload={Boolean(selected)}
+        selectedName={current?.name ?? ""}
         theme={settings?.theme ?? "dark"}
         onToggleTheme={toggleTheme}
         onRefresh={refresh}
@@ -264,6 +256,8 @@ export default function App() {
         onStop={stop}
         onReorg={reorg}
         onOpen={openOutput}
+        onRescan={rescanLibrary}
+        onWarmThumbs={triggerWarmThumbs}
         onSettings={() => setShowSettings(true)}
       />
 
@@ -279,43 +273,49 @@ export default function App() {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        {sidebarOpen && (
-          <Sidebar
-            collections={filteredCollections}
-            selected={selected}
-            onSelect={setSelected}
-            query={collectionQuery}
-            onQuery={setCollectionQuery}
-            outputDir={boot?.output_dir ?? ""}
-            onOpenCollection={openOutput}
-          />
-        )}
+        {sidebarOpen &&
+          (tab === "library" ? (
+            <LibrarySidebar
+              filter={libraryFilter}
+              meta={libraryMeta}
+              totalFallback={boot?.totals.works ?? 0}
+              outputDir={boot?.output_dir ?? ""}
+              onFilter={setLibraryFilter}
+              onOpenOutput={openOutput}
+            />
+          ) : (
+            <CollectionsSidebar
+              collections={filteredCollections}
+              selected={selected}
+              onSelect={setSelected}
+              query={collectionQuery}
+              onQuery={setCollectionQuery}
+              outputDir={boot?.output_dir ?? ""}
+              onOpenCollection={openOutput}
+            />
+          ))}
 
         <main className="flex min-w-0 flex-1 flex-col">
-          {tab !== "library" && (
-            <div className="grid shrink-0 grid-cols-4 gap-3 px-5 pt-4">
-              <Stat label="已下载作品" value={boot?.totals.works ?? 0} />
-              <Stat label="收藏夹" value={collections.length} />
-              <Stat label="本次完成" value={done} tone="emerald" />
-              <Stat label="本次失败" value={failed} tone={failed ? "rose" : undefined} />
-            </div>
-          )}
-
-          {tab === "works" ? (
-            <WorksTab
-              works={works}
-              total={worksTotal}
-              offset={offset}
-              pageSize={pageSize}
-              query={query}
-              onQuery={setQuery}
-              onOffset={setOffset}
-              onOpen={openWork}
-            />
-          ) : tab === "tasks" ? (
-            <TasksTab items={items} running={running} kind={task.kind} status={task.status} />
+          {tab === "downloads" ? (
+            <>
+              <div className="grid shrink-0 grid-cols-4 gap-3 px-5 pt-4">
+                <Stat label="已下载作品" value={boot?.totals.works ?? 0} />
+                <Stat label="云端收藏夹" value={collections.length} />
+                <Stat label="本次完成" value={done} tone="emerald" />
+                <Stat label="本次失败" value={failed} tone={failed ? "rose" : undefined} />
+              </div>
+              <TasksTab items={items} running={running} kind={task.kind} status={task.status} />
+            </>
           ) : (
-            <LibraryTab active refreshKey={libraryRefresh} focus={focusWork} onError={setError} />
+            <LibraryTab
+              active
+              refreshKey={libraryRefresh}
+              warmTrigger={warmTrigger}
+              filter={libraryFilter}
+              onFilterChange={setLibraryFilter}
+              onMetaChange={setLibraryMeta}
+              onError={setError}
+            />
           )}
         </main>
       </div>
@@ -368,7 +368,7 @@ export default function App() {
   );
 }
 
-/* ---------------------------------- 融合顶栏 ---------------------------------- */
+/* ---------------------------------- 融合顶栏（2 视图 + 更多工具菜单） ---------------------------------- */
 
 function Header(props: {
   tab: TabKey;
@@ -379,6 +379,7 @@ function Header(props: {
   running: boolean;
   busy: boolean;
   canDownload: boolean;
+  selectedName: string;
   theme: string;
   onToggleTheme: () => void;
   onRefresh: () => void;
@@ -386,13 +387,33 @@ function Header(props: {
   onStop: () => void;
   onReorg: () => void;
   onOpen: () => void;
+  onRescan: () => void;
+  onWarmThumbs: () => void;
   onSettings: () => void;
 }) {
   const isDark = props.theme !== "light";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
   const tabs: { key: TabKey; label: string; badge?: number }[] = [
-    { key: "works", label: "已下载" },
-    { key: "tasks", label: "任务", badge: props.taskCount || undefined },
     { key: "library", label: "资料库" },
+    { key: "downloads", label: "下载", badge: props.taskCount || undefined },
   ];
 
   return (
@@ -402,7 +423,7 @@ function Header(props: {
         <IconButton
           active={props.sidebarOpen}
           onClick={props.onToggleSidebar}
-          title={props.sidebarOpen ? "收起收藏夹侧栏" : "展开收藏夹侧栏"}
+          title={props.sidebarOpen ? "收起侧栏" : "展开侧栏"}
         >
           <IconPanelLeft size={16} />
         </IconButton>
@@ -414,21 +435,24 @@ function Header(props: {
         </div>
       </div>
 
-      {/* 中间：融合式分段标签栏 */}
-      <nav className="titlebar-no-drag absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-canvas)] p-0.5">
+      {/* 中间：极简 2 视图分段切换 */}
+      <nav className="titlebar-no-drag flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-canvas)] p-0.5">
         {tabs.map((item) => {
           const active = props.tab === item.key;
           return (
             <button
               key={item.key}
               onClick={() => props.onTab(item.key)}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1 text-[12.5px] transition ${
+              className={`flex items-center gap-1.5 rounded-md px-4 py-1 text-[12.5px] transition ${
                 active
                   ? "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
                   : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
               }`}
             >
               <span>{item.label}</span>
+              {item.key === "downloads" && props.running && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+              )}
               {item.badge !== undefined && (
                 <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10.5px] tabular">
                   {item.badge}
@@ -439,7 +463,7 @@ function Header(props: {
         })}
       </nav>
 
-      {/* 右侧：主操作 + 极简图标操作组（留出右侧 140px 给 Windows 原生三键） */}
+      {/* 右侧：主操作 + 刷新 + 维护工具折叠菜单 + 主题/设置 */}
       <div className="titlebar-no-drag flex items-center gap-1">
         {props.running ? (
           <button
@@ -453,7 +477,11 @@ function Header(props: {
           <button
             onClick={props.onDownload}
             disabled={props.busy || !props.canDownload}
-            title="下载当前选中的收藏夹"
+            title={
+              props.selectedName
+                ? `下载选中的收藏夹：${props.selectedName}`
+                : "请先到「下载」页签选择收藏夹"
+            }
             className="mr-1 flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1 text-[12px] font-medium text-white shadow-sm transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <IconDownload size={13} />
@@ -464,20 +492,59 @@ function Header(props: {
         <IconButton
           onClick={props.onRefresh}
           disabled={props.running || props.busy}
-          title="刷新收藏夹列表"
+          title="刷新抖音云端收藏夹列表"
         >
           <IconRefresh size={15} />
         </IconButton>
-        <IconButton
-          onClick={props.onReorg}
-          disabled={props.running || props.busy}
-          title="按作者归类本地文件"
-        >
-          <IconFolderTree size={15} />
-        </IconButton>
-        <IconButton onClick={props.onOpen} title="打开下载目录">
-          <IconFolderOpen size={15} />
-        </IconButton>
+
+        {/* 低频维护工具统一收进「⋯」菜单，避免误触 */}
+        <div className="relative" ref={menuRef}>
+          <IconButton
+            active={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            title="维护工具与目录"
+          >
+            <IconMoreHorizontal size={16} />
+          </IconButton>
+          {menuOpen && (
+            <div className="absolute right-0 top-9 z-50 w-48 overflow-hidden rounded-xl border border-[var(--surface-border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl">
+              <MenuItem
+                icon={<IconFolderOpen size={14} />}
+                label="打开下载目录"
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onOpen();
+                }}
+              />
+              <MenuItem
+                icon={<IconRefresh size={14} />}
+                label="重新扫描资料库"
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onRescan();
+                }}
+              />
+              <div className="my-1 h-px bg-[var(--surface-border)]" />
+              <MenuItem
+                icon={<IconFolderTree size={14} />}
+                label="按作者归类文件"
+                disabled={props.running || props.busy}
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onReorg();
+                }}
+              />
+              <MenuItem
+                icon={<IconFilm size={14} />}
+                label="批量抽取视频首帧"
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onWarmThumbs();
+                }}
+              />
+            </div>
+          )}
+        </div>
 
         <span className="mx-1 h-4 w-px bg-[var(--surface-border)]" />
 
@@ -492,9 +559,210 @@ function Header(props: {
   );
 }
 
-/* ---------------------------------- 左侧收藏夹栏 ---------------------------------- */
+function MenuItem(props: {
+  icon: React.ReactNode;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-zinc-700 transition hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-200"
+    >
+      <span className="text-zinc-400">{props.icon}</span>
+      <span>{props.label}</span>
+    </button>
+  );
+}
 
-function Sidebar(props: {
+/* ---------------------------------- 资料库侧栏（本地真实联动筛选） ---------------------------------- */
+
+function LibrarySidebar(props: {
+  filter: LibraryFilter;
+  meta: LibrarySidebarMeta;
+  totalFallback: number;
+  outputDir: string;
+  onFilter: (next: LibraryFilter) => void;
+  onOpenOutput: () => void;
+}) {
+  const { filter, meta } = props;
+  const isAll =
+    filter.mode === "works" &&
+    filter.kind === "all" &&
+    !filter.onlyFavorite &&
+    !filter.loose &&
+    !filter.author;
+
+  const navItems: {
+    key: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    badge?: number;
+    tone?: "rose";
+    onClick: () => void;
+  }[] = [
+    {
+      key: "all",
+      label: "全部作品",
+      icon: <IconGrid size={14} />,
+      active: isAll,
+      badge: meta.totalWorks || props.totalFallback || undefined,
+      onClick: () =>
+        props.onFilter({ mode: "works", kind: "all", onlyFavorite: false, loose: false, author: "" }),
+    },
+    {
+      key: "fav",
+      label: "我的收藏",
+      icon: <IconHeart size={14} filled={filter.onlyFavorite} />,
+      active: filter.mode === "works" && filter.onlyFavorite && !filter.author,
+      badge: meta.favoriteCount || undefined,
+      tone: "rose",
+      onClick: () =>
+        props.onFilter({ mode: "works", kind: "all", onlyFavorite: true, loose: false, author: "" }),
+    },
+    {
+      key: "video",
+      label: "视频",
+      icon: <IconPlay size={13} />,
+      active:
+        filter.mode === "works" &&
+        filter.kind === "video" &&
+        !filter.onlyFavorite &&
+        !filter.loose &&
+        !filter.author,
+      onClick: () =>
+        props.onFilter({ mode: "works", kind: "video", onlyFavorite: false, loose: false, author: "" }),
+    },
+    {
+      key: "album",
+      label: "图集",
+      icon: <IconLayers size={14} />,
+      active:
+        filter.mode === "works" &&
+        filter.kind === "album" &&
+        !filter.onlyFavorite &&
+        !filter.loose &&
+        !filter.author,
+      onClick: () =>
+        props.onFilter({ mode: "works", kind: "album", onlyFavorite: false, loose: false, author: "" }),
+    },
+    {
+      key: "loose",
+      label: "未归类",
+      icon: <IconInbox size={14} />,
+      active: filter.mode === "works" && filter.loose && !filter.author,
+      onClick: () =>
+        props.onFilter({ mode: "works", kind: "all", onlyFavorite: false, loose: true, author: "" }),
+    },
+    {
+      key: "authors",
+      label: "按作者浏览",
+      icon: <IconUsers size={14} />,
+      active: filter.mode === "authors",
+      onClick: () =>
+        props.onFilter({ mode: "authors", kind: "all", onlyFavorite: false, loose: false, author: "" }),
+    },
+  ];
+
+  return (
+    <aside className="flex w-[228px] shrink-0 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-sidebar)]">
+      <div className="px-2 pt-3 pb-2">
+        <div className="px-2.5 pb-1.5 text-[11px] font-medium tracking-wide text-zinc-500">
+          本地资料库
+        </div>
+        {navItems.map((item) => (
+          <button
+            key={item.key}
+            onClick={item.onClick}
+            className={`row-hover mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition ${
+              item.active
+                ? item.tone === "rose"
+                  ? "bg-rose-500/15 font-medium text-rose-600 dark:text-rose-300"
+                  : "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
+                : "text-zinc-600 hover:bg-[var(--surface-hover)] hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+            }`}
+          >
+            <span className={item.active ? "" : "opacity-65"}>{item.icon}</span>
+            <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+            {item.badge !== undefined && (
+              <span className="text-[11px] opacity-65 tabular">{item.badge}</span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* 热门作者快捷筛选 */}
+      <div className="flex min-h-0 flex-1 flex-col border-t border-[var(--surface-border)] pt-2.5">
+        <div className="flex items-center justify-between px-4 pb-1.5">
+          <span className="text-[11px] font-medium tracking-wide text-zinc-500">热门作者</span>
+          {meta.topAuthors.length > 0 && (
+            <button
+              onClick={() =>
+                props.onFilter({
+                  mode: "authors",
+                  kind: "all",
+                  onlyFavorite: false,
+                  loose: false,
+                  author: "",
+                })
+              }
+              className="text-[11px] text-zinc-500 transition hover:text-emerald-500"
+            >
+              全部
+            </button>
+          )}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+          {meta.topAuthors.map((author) => {
+            const active = filter.mode === "works" && filter.author === author.name;
+            return (
+              <button
+                key={author.name}
+                onClick={() =>
+                  props.onFilter({
+                    mode: "works",
+                    kind: "all",
+                    onlyFavorite: false,
+                    loose: false,
+                    author: active ? "" : author.name,
+                  })
+                }
+                className={`row-hover mb-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] transition ${
+                  active
+                    ? "bg-emerald-500/15 font-medium text-emerald-600 dark:text-emerald-300"
+                    : "text-zinc-600 hover:bg-[var(--surface-hover)] hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+                title={author.name}
+              >
+                <span className="min-w-0 flex-1 truncate text-left">{author.name}</span>
+                <span className="shrink-0 text-[11px] opacity-55 tabular">{author.works}</span>
+              </button>
+            );
+          })}
+          {meta.topAuthors.length === 0 && (
+            <p className="px-2.5 py-4 text-[11.5px] text-zinc-500">下载作品后会自动列出作者</p>
+          )}
+        </div>
+      </div>
+
+      <button
+        onClick={props.onOpenOutput}
+        title={props.outputDir ? `点击打开：${props.outputDir}` : "打开下载目录"}
+        className="flex items-center gap-2 border-t border-[var(--surface-border)] px-3 py-2.5 text-left text-[11px] text-zinc-500 transition hover:bg-[var(--surface-hover)] hover:text-zinc-800 dark:hover:text-zinc-200"
+      >
+        <IconFolderOpen size={13} className="text-emerald-500/80" />
+        <span className="min-w-0 flex-1 truncate">{props.outputDir || "打开共用下载目录"}</span>
+      </button>
+    </aside>
+  );
+}
+
+/* ---------------------------------- 下载页侧栏（抖音云端收藏夹） ---------------------------------- */
+
+function CollectionsSidebar(props: {
   collections: Collection[];
   selected: string;
   query: string;
@@ -504,7 +772,7 @@ function Sidebar(props: {
   onOpenCollection: () => void;
 }) {
   return (
-    <aside className="flex w-[248px] shrink-0 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-sidebar)]">
+    <aside className="flex w-[256px] shrink-0 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-sidebar)]">
       <div className="px-3 pt-3 pb-2">
         <div className="relative">
           <IconSearch
@@ -514,7 +782,7 @@ function Sidebar(props: {
           <input
             value={props.query}
             onChange={(e) => props.onQuery(e.target.value)}
-            placeholder="搜索收藏夹…"
+            placeholder="搜索云端收藏夹…"
             className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-canvas)] py-1.5 pl-8 pr-7 text-[12.5px] outline-none transition placeholder:text-zinc-500 focus:border-emerald-500/60"
           />
           {props.query && (
@@ -527,7 +795,9 @@ function Sidebar(props: {
           )}
         </div>
         <div className="mt-3 flex items-center justify-between px-1">
-          <span className="text-[11px] font-medium tracking-wide text-zinc-500">我的收藏夹</span>
+          <span className="text-[11px] font-medium tracking-wide text-zinc-500">
+            云端收藏夹（用于下载）
+          </span>
           <span className="text-[11px] text-zinc-500 tabular">{props.collections.length} 个</span>
         </div>
       </div>
@@ -600,100 +870,7 @@ function Sidebar(props: {
   );
 }
 
-/* ---------------------------------- 已下载列表 ---------------------------------- */
-
-function WorksTab(props: {
-  works: Work[];
-  total: number;
-  offset: number;
-  pageSize: number;
-  query: string;
-  onQuery: (value: string) => void;
-  onOffset: (value: number) => void;
-  onOpen: (work: Work) => void;
-}) {
-  const pages = Math.max(1, Math.ceil(props.total / props.pageSize));
-  const page = Math.floor(props.offset / props.pageSize) + 1;
-  return (
-    <section className="mt-3 flex min-h-0 flex-1 flex-col px-5 pb-4">
-      <div className="flex shrink-0 items-center gap-3 pb-2.5">
-        <div className="relative w-64">
-          <IconSearch
-            size={13}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
-          />
-          <input
-            value={props.query}
-            onChange={(e) => props.onQuery(e.target.value)}
-            placeholder="按标题或作者搜索"
-            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] py-1.5 pl-8 pr-3 text-[12.5px] outline-none transition placeholder:text-zinc-500 focus:border-emerald-500/60"
-          />
-        </div>
-        <span className="text-[12px] text-zinc-500">
-          共 {props.total} 个作品{props.total ? " · 双击在应用内查看" : ""}
-        </span>
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)]">
-        <div className="grid shrink-0 grid-cols-[1fr_150px_70px_60px_140px] gap-3 border-b border-[var(--surface-border)] px-4 py-2 text-[11px] font-medium text-zinc-500">
-          <span>标题</span>
-          <span>作者</span>
-          <span>类型</span>
-          <span className="text-right">文件</span>
-          <span className="text-right">完成时间</span>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {props.works.map((work) => (
-            <div
-              key={work.work_id}
-              onDoubleClick={() => props.onOpen(work)}
-              title={`${work.work_id}\n双击在应用内查看`}
-              className="row-hover grid cursor-default grid-cols-[1fr_150px_70px_60px_140px] gap-3 border-b border-[var(--surface-border)] px-4 py-1.5 text-[12.5px] last:border-0 hover:bg-[var(--surface-hover)]"
-            >
-              <span className="truncate">{work.title}</span>
-              <span className="truncate text-zinc-500">{work.author || "—"}</span>
-              <span>
-                <span className="rounded-md bg-zinc-500/12 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                  {work.kind_label}
-                </span>
-              </span>
-              <span className="text-right text-zinc-500 tabular">{work.files.length}</span>
-              <span className="text-right text-zinc-500 tabular">
-                {formatTime(work.completed_at)}
-              </span>
-            </div>
-          ))}
-          {props.works.length === 0 && (
-            <p className="py-12 text-center text-[12.5px] text-zinc-500">没有符合条件的作品</p>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center justify-between border-t border-[var(--surface-border)] px-4 py-2 text-[11.5px] text-zinc-500">
-          <span className="tabular">
-            第 {page} / {pages} 页
-          </span>
-          <div className="flex gap-2">
-            <button
-              disabled={props.offset === 0}
-              onClick={() => props.onOffset(Math.max(0, props.offset - props.pageSize))}
-              className="rounded-md border border-[var(--surface-border)] px-2.5 py-0.5 transition enabled:hover:border-emerald-500/50 enabled:hover:text-emerald-500 disabled:opacity-40"
-            >
-              上一页
-            </button>
-            <button
-              disabled={page >= pages}
-              onClick={() => props.onOffset(props.offset + props.pageSize)}
-              className="rounded-md border border-[var(--surface-border)] px-2.5 py-0.5 transition enabled:hover:border-emerald-500/50 enabled:hover:text-emerald-500 disabled:opacity-40"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ---------------------------------- 下载任务 ---------------------------------- */
+/* ---------------------------------- 下载任务队列 ---------------------------------- */
 
 function TasksTab(props: { items: TaskItem[]; running: boolean; kind: string; status: string }) {
   return (
@@ -724,7 +901,7 @@ function TasksTab(props: { items: TaskItem[]; running: boolean; kind: string; st
         })}
         {props.items.length === 0 && (
           <p className="py-12 text-center text-[12.5px] text-zinc-500">
-            在左侧选好收藏夹，点右上角「下载」，这里会实时列出每个作品
+            在左侧选好云端收藏夹，点右上角「下载」，这里会实时列出每个作品
           </p>
         )}
       </div>
@@ -807,7 +984,7 @@ function StatusBar(props: {
       {props.selectedName && (
         <>
           <span className="opacity-30">|</span>
-          <span className="truncate max-w-[180px]">已选：{props.selectedName}</span>
+          <span className="max-w-[180px] truncate">下载目标：{props.selectedName}</span>
         </>
       )}
       <span className="opacity-30">|</span>

@@ -15,6 +15,7 @@ import json
 import mimetypes
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -536,12 +537,22 @@ def _library_item(work_id: str) -> dict:
     raise ValueError(f"下载目录里找不到这个作品：{work_id}")
 
 
-def _open_path(path: str) -> None:
+def _open_path(path: str, reveal: bool = False) -> None:
     target = Path(path)
     if str(target).lower() in ("output", ""):
         target = OUTPUT_BASE
+        reveal = False
     if not target.exists():
-        raise ValueError(f"目录还不存在：{target}")
+        raise ValueError(f"路径还不存在：{target}")
+    if reveal:
+        resolved = target.resolve()
+        base = OUTPUT_BASE.resolve()
+        if resolved != base and base not in resolved.parents:
+            raise ValueError("只能定位下载目录里的文件")
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(resolved)])  # noqa: S603,S607
+            return
+        target = resolved.parent
     os.startfile(str(target))  # noqa: S606 —— Windows 打开文件管理器，参数来自本机界面
 
 
@@ -698,7 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                 write_settings(settings)
                 self._send({"ok": True, "settings": read_settings()})
             elif url.path == "/api/open":
-                _open_path(str(body.get("path") or "output"))
+                _open_path(str(body.get("path") or "output"), reveal=bool(body.get("reveal")))
                 self._send({"ok": True})
             elif url.path == "/api/clear-login":
                 if PROFILE_DIR.exists():
