@@ -199,7 +199,7 @@ function startServer() {
   if (!existsSync(python)) {
     dialog.showErrorBox(
       "找不到 Python 环境",
-      `没有找到 ${python}\n请先运行项目根目录的「安装.cmd」。`,
+      `没有找到 ${python}\n请在项目根目录执行：\n  uv venv --python 3.11 .venv\n  uv pip install --python .venv\\Scripts\\python.exe -r requirements.txt`,
     );
     app.quit();
     return;

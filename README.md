@@ -63,8 +63,21 @@
 仅支持 Windows 10/11。首次使用：
 
 1. 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；也可以在 PowerShell 中执行 `winget install --id=astral-sh.uv -e`。
-2. 下载并解压本项目，双击 **`安装.cmd`** 创建 Python 3.11 环境、安装依赖并运行测试。
-3. 安装 Node.js 20 以上版本，双击 **`安装界面.cmd`** 装界面依赖并构建（只需一次）。
+2. 下载并解压本项目，在项目根目录建环境、装依赖：
+
+   ```bat
+   uv venv --python 3.11 .venv
+   uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+   ```
+
+3. 安装 Node.js 20 以上版本，构建界面（只需一次）：
+
+   ```bat
+   cd ui
+   npm install
+   npm run build
+   ```
+
 4. 双击 **`启动界面.cmd`** 打开界面。
 5. 浏览器首次出现时扫码登录抖音；以后会复用登录状态。
 6. 在界面里选收藏夹，点「开始下载」。
@@ -76,14 +89,7 @@
 .\.venv\Scripts\python.exe douyin_collection_downloader.py --collection "收藏夹名称"
 ```
 
-也可以双击：
-
-| 文件 | 用途 |
-|---|---|
-| `启动界面.cmd` | 打开图形界面（推荐） |
-| `安装界面.cmd` | 安装/重建 Electron 界面（首次或界面坏了） |
-| `安装.cmd` | 首次安装，或环境损坏后重装 Python 依赖 |
-| `修复bytedance弹窗.cmd` | 关掉「获取打开此 bytedance 链接的应用」弹窗 |
+也可以直接双击 **`启动界面.cmd`**。
 
 ## 项目结构
 
@@ -136,8 +142,17 @@ set VITE_DEV_SERVER_URL=http://localhost:5199
 抖音网页里「打开 App」类的按钮会请求 `bytedance://` / `douyin-pc://` 协议。这两个协议本机没有
 注册处理程序，Windows 找不到能打开它的应用，就弹「获取打开此'bytedance'链接的应用」并引导去微软商店。
 
-双击 **`修复bytedance弹窗.cmd`** 把两个协议都指向 `_noop_protocol.vbs`（一个立即退出的空脚本），
-只写 `HKCU\Software\Classes\`，不需要管理员权限，也不影响登录和下载。之后弹窗不再出现。
+本机已用 `_noop_protocol.vbs`（一个立即退出的空脚本）接管这两个协议，只写
+`HKCU\Software\Classes\`，不需要管理员权限，也不影响登录和下载。换机器要重新接管时，
+把 `%CD%` 换成项目根目录后在 cmd 里执行：
+
+```bat
+for %P in (bytedance douyin-pc) do (
+  reg add "HKCU\Software\Classes\%P" /ve /d "URL:%P Protocol" /f
+  reg add "HKCU\Software\Classes\%P" /v "URL Protocol" /d "" /f
+  reg add "HKCU\Software\Classes\%P\shell\open\command" /ve /d "wscript.exe \"%CD%\_noop_protocol.vbs\" \"%1\"" /f
+)
+```
 
 还原：
 

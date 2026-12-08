@@ -2,12 +2,16 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
-  echo 未找到虚拟环境，请先双击运行 安装.cmd
+  echo 未找到虚拟环境。请在项目根目录执行：
+  echo   uv venv --python 3.11 .venv
+  echo   uv pip install --python .venv\Scripts\python.exe -r requirements.txt
   pause
   exit /b 1
 )
 if not exist "ui\node_modules\electron\dist\electron.exe" (
-  echo 界面还没装好，请先双击运行 安装界面.cmd
+  echo 界面还没装好。请在 ui 目录依次执行：
+  echo   npm install
+  echo   npm run build
   pause
   exit /b 1
 )
