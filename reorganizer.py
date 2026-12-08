@@ -90,12 +90,13 @@ def reorganize_by_author(
 
     for nickname, entries in sorted(by_author.items()):
         unique_works = len({wid for wid, _ in entries})
-        if nickname == unknown_author or unique_works <= 2:
-            continue
+        # 阈值已取消：所有作品都进 作者\<昵称>\，作者查不到的统一进「未知作者」，
+        # 否则 视频\ / 图集\ 永远清不空。
+        display = "未知作者" if nickname == unknown_author else nickname
 
-        author_dir = author_root / safe_name(nickname)
+        author_dir = author_root / safe_name(display)
         if dry_run:
-            result[nickname] = unique_works
+            result[display] = unique_works
             continue
 
         author_dir.mkdir(parents=True, exist_ok=True)
@@ -117,7 +118,13 @@ def reorganize_by_author(
             if is_album_asset:
                 # Album asset: 图集/<title>_<id>/001.jpg → <title>_<id>_001.jpg
                 #              图集/<title>_<id>/001_动图.mp4 → <title>_<id>_001_动图.mp4
-                base_stem = safe_name(path.parent.name)
+                # 标题必须单独截断：safe_name 对整串截 100 字符会把 work_id 尾部切掉，
+                # 拍平后文件名里没有完整 id，scan_local_files 就再也认不出这件作品。
+                parent = path.parent.name
+                wid = extract_work_id(parent) or ""
+                stem_title = parent[: -(len(wid) + 1)] if wid and parent.endswith(wid) else parent
+                head = safe_name(stem_title, fallback="work", limit=60)
+                base_stem = f"{head}_{wid}" if wid else head
                 new_name = f"{base_stem}_{path.stem}{path.suffix}"
             else:
                 # Video: keep original filename
@@ -161,9 +168,9 @@ def reorganize_by_author(
                 moved_paths,
             )
 
-        result[nickname] = unique_works
+        result[display] = unique_works
 
-    # Clean up empty album folders in 图集/
+    # 清空 图集\ 下的空作品目录，再连 视频\ / 图集\ 本身一起收走（搬空后不该留个空壳）
     album_dir = output_root / "图集"
     if album_dir.is_dir():
         for entry in sorted(album_dir.iterdir()):
@@ -172,6 +179,13 @@ def reorganize_by_author(
                     entry.rmdir()
                 except OSError:
                     pass
+    for name in ("视频", "图集"):
+        leftover = output_root / name
+        if leftover.is_dir() and not any(leftover.iterdir()):
+            try:
+                leftover.rmdir()
+            except OSError:
+                pass
 
     return result
 

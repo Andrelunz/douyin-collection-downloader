@@ -320,7 +320,7 @@ def task_reorg() -> None:
         for author_name, count in sorted(result.items()):
             HUB.log(f"{author_name}：{count} 个作品 → 作者/{safe_name(author_name)}/", "ok")
     else:
-        HUB.log("所有作者的作品数都 ≤2，无需归类。")
+        HUB.log("没有可归类的作品。")
 
 
 # ---------------------------------------------------------------- HTTP 层

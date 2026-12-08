@@ -331,7 +331,7 @@ def run_downloads(
                     for author_name, count in sorted(result.items()):
                         log(f"    {author_name}: {count} 个作品 → 作者/{safe_name(author_name)}/")
                 else:
-                    log("    （所有作者作品数均 ≤2，无需归类）")
+                    log("    （没有可归类的作品）")
 
         return 0
     finally:
@@ -385,7 +385,7 @@ def main() -> int:
                     for author_name, count in sorted(result.items()):
                         print(f"    {author_name}: {count} 个作品 → 作者/{safe_name(author_name)}/")
                 else:
-                    print("    （所有作者作品数均 ≤2，无需归类）")
+                    print("    （没有可归类的作品）")
                 return 0
             finally:
                 state.close()

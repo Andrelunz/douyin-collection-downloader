@@ -100,7 +100,8 @@ class ReorganizeByAuthorTests(unittest.TestCase):
         state.mark_complete("test-collection", work_id, kind, title, paths)
         state.close()
 
-    def test_author_with_two_or_fewer_works_is_not_moved(self):
+    def test_author_with_two_works_is_moved(self):
+        """阈值取消后，作者哪怕只有 1 件作品也要进 作者\<昵称>\。"""
         author_map = {"1111111111111111111": "小明", "2222222222222222222": "小明"}
         paths = [
             self._make_video("1111111111111111111", "one"),
@@ -112,11 +113,45 @@ class ReorganizeByAuthorTests(unittest.TestCase):
 
         result = reorganize_by_author(self.root, author_map, state, "test-collection")
 
-        self.assertEqual(result.get("小明", 0), 0, "authors with ≤2 works should not be moved")
-        self.assertTrue(paths[0].exists(), "files should stay in place")
+        self.assertEqual(result.get("小明", 0), 2)
+        self.assertFalse(paths[0].exists(), "files should be moved into 作者/")
+        self.assertTrue((self.root / "作者" / "小明" / paths[0].name).exists())
+        self.assertFalse((self.root / "视频").exists(), "搬空的 视频\\ 应被删掉")
+
+    def test_unknown_author_goes_to_unknown_folder(self):
+        """作者查不到的作品统一进「未知作者」，否则 视频\\ / 图集\\ 永远清不空。"""
+        work_id = "3333333333333333333"
+        path = self._make_video(work_id, "orphan")
+        self._seed_state(work_id, "video", "orphan", [path])
+        state = StateStore(self.state_path)
+
+        result = reorganize_by_author(self.root, {}, state, "test-collection")
+
+        self.assertEqual(result.get("未知作者", 0), 1)
+        self.assertTrue((self.root / "作者" / "未知作者" / path.name).exists())
+        self.assertFalse(path.exists())
+
+    def test_long_album_title_keeps_work_id(self):
+        """标题超长时，拍平后的文件名仍要带完整 work_id，否则作品会从资料库里消失。"""
+        wid = "7123456789012345678"
+        long_title = "很长的标题" * 25
+        folder = self.album_dir / f"{safe_name(long_title, limit=100)}_{wid}"
+        folder.mkdir(parents=True, exist_ok=True)
+        img = folder / "001.jpg"
+        img.write_bytes(b"a" * 2048)
+        self._seed_state(wid, "album", long_title, [img])
+        state = StateStore(self.state_path)
+
+        reorganize_by_author(self.root, {wid: "小明"}, state, "test-collection")
+
+        moved = list((self.root / "作者" / "小明").iterdir())
+        self.assertEqual(len(moved), 1)
+        self.assertIn(wid, moved[0].name, "文件名必须保留完整 work_id")
+        self.assertTrue(moved[0].name.endswith(".jpg"))
+        self.assertLess(len(moved[0].name), 200)
 
     def test_album_with_many_images_counts_as_one_work(self):
-        """An album with 5 images is 1 work, not 5; so 1 album + 1 video = 2 works, stays."""
+        """一个 5 张图的图集算 1 件作品（不是 5 件）：1 图集 + 1 视频 = 2 件，照样搬。"""
         author_map = {"1111111111111111111": "小红", "2222222222222222222": "小红"}
         v = self._make_video("1111111111111111111", "video")
         imgs = self._make_album("2222222222222222222", "album", image_count=5)
@@ -126,9 +161,8 @@ class ReorganizeByAuthorTests(unittest.TestCase):
 
         result = reorganize_by_author(self.root, author_map, state, "test-collection")
 
-        self.assertEqual(result.get("小红", 0), 0,
-                         "1 album(5 images) + 1 video = 2 works, should not move")
-        self.assertTrue(v.exists(), "files should stay")
+        self.assertEqual(result.get("小红", 0), 2, "1 album(5 images) + 1 video = 2 works")
+        self.assertFalse(v.exists(), "阈值取消后应搬走")
 
     def test_album_plus_two_videos_counts_as_three_works_and_moves(self):
         """1 album (any image count) + 2 videos = 3 works, should move."""
