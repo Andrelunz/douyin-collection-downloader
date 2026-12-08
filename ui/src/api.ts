@@ -123,6 +123,12 @@ export const api = {
     ),
   libraryItem: (workId: string) =>
     request<LibraryItem>(`/api/library/item?work_id=${encodeURIComponent(workId)}`),
+  favorites: () => request<{ work_ids: string[] }>("/api/favorites"),
+  setFavorite: (workId: string, favorite: boolean) =>
+    request<{ ok: boolean; work_id: string; favorite: boolean }>("/api/favorite", {
+      method: "POST",
+      body: JSON.stringify({ work_id: workId, favorite }),
+    }),
   library: (params: {    q?: string;
     kind?: string;
     mode?: string;

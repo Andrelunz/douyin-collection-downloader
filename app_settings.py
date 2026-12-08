@@ -13,6 +13,8 @@ from douyin_collection_downloader import OUTPUT_BASE, PROFILE_DIR, STATE_PATH  #
 DATA_DIR = STATE_PATH.parent
 COLLECTIONS_CACHE = DATA_DIR / "collections.json"
 SETTINGS_PATH = DATA_DIR / "gui_settings.json"
+# 作品收藏：单独一个小文件，和下载状态库分开
+FAVORITES_PATH = DATA_DIR / "favorites.json"
 # 下载时把「刚下完的视频」写进这里，Electron 主进程边下边抽首帧缓存
 THUMB_QUEUE_DIR = DATA_DIR / "thumb_queue"
 

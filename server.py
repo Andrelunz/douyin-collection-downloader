@@ -42,6 +42,8 @@ from app_settings import (
 from douyin_api import BrowserApi, fetch_collection_works, fetch_collections
 from douyin_collection_downloader import prepare_profile, run_downloads
 from downloader_core import IMAGE_EXTENSIONS, StateStore, safe_name
+
+import favorites
 from reorganizer import merge_collection_dirs, reorganize_by_author, scan_local_files
 
 APP_TITLE = "抖音收藏夹下载器"
@@ -658,6 +660,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif url.path == "/api/library/item":
                 self._send(_library_item((params.get("work_id", [""])[0] or "")))
+            elif url.path == "/api/favorites":
+                self._send({"work_ids": sorted(favorites.load())})
             elif url.path == "/api/file":
                 self._send_file(_media_path((params.get("path", [""])[0] or "")))
             else:
@@ -704,6 +708,15 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/collections":
                 HUB.set_collections([c for c in body.get("collections", []) if isinstance(c, dict)])
                 self._send({"ok": True})
+            elif url.path == "/api/favorite":
+                work_id = str(body.get("work_id") or "").strip()
+                if not work_id:
+                    raise ValueError("缺少 work_id")
+                requested = body.get("favorite")
+                current = favorites.load()
+                target = requested if isinstance(requested, bool) else work_id not in current
+                ids = favorites.set_favorite(work_id, target)
+                self._send({"ok": True, "work_id": work_id, "favorite": work_id in ids})
             elif url.path == "/api/shutdown":
                 self._send({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()

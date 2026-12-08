@@ -33,12 +33,13 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 | `downloader_core.py` | `Work`/`build_asset_plans`/`download_asset`/`StateStore`（SQLite） |
 | `reorganizer.py` | 按作者归类、`merge_collection_dirs` 合并旧目录 |
 | `app_settings.py` | 界面与服务端共用的默认值、设置读写、收藏夹缓存 |
+| `favorites.py` | 作品收藏（`data/favorites.json`）读写，独立于下载状态库 |
 | `server.py` | HTTP 接口（`--port 0` 随机端口并打印 JSON 行给 Electron） |
-| `ui/electron/main.cjs` | Electron 主进程（拉 server、读端口、开窗口、`thumb` IPC 出封面） |
-| `ui/electron/preload.cjs` | 只暴露 `window.dsh.thumb(path, size)` |
+| `ui/electron/main.cjs` | Electron 主进程（拉 server、读端口、开窗口、`thumb`/`warm-thumbs` IPC，拉起 `thumb-worker` 批量抽帧） |
+| `ui/electron/preload.cjs` | 暴露 `window.dsh.thumb` / `warmThumbs` / `warmStatus` |
 | `ui/src/App.tsx` | 主界面（顶栏/侧栏/作品表/任务表/日志，~870 行） |
 | `ui/src/Library.tsx` | 资料库页（作品/作者卡片、封面、详情弹层、`VirtualGrid` 窗口化滚动） |
-| `tests/` | 57 项单元测试 |
+| `tests/` | 62 项单元测试 |
 
 ## 不变量
 
@@ -48,8 +49,9 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 - 资料库页读取的是**磁盘真实内容**（`scan_local_files(OUTPUT_BASE)` + 状态库补标题/作者），
   不是状态库的副本；索引按 `HUB.library_stamp` 缓存，任务跑完（`Hub.start` 的 finally）自动失效。
 - 封面只走 Electron 主进程的 `nativeImage.createThumbnailFromPath`（视频取首帧），
-  不要让渲染进程直接读文件系统；结果按「尺寸 + 路径 + mtime」落盘到 `data/thumbs/*.jpg`，
-  重启也命中（抽视频首帧一次几百毫秒，五千张卡不缓存就会卡）。
+  不要让渲染进程直接读文件系统；结果按「尺寸 + work_id」落盘到 `data/thumbs/*.jpg`
+  （拿不到 work_id 才退回路径 + mtime），重启和归类移动文件都命中。
+- 作品收藏存 `data/favorites.json`（`favorites.py`），独立于下载状态库；读走 `GET /api/favorites`，写走 `POST /api/favorite`。
 - 缩略图**保持原始比例**：系统返回的是等比缩进 `edge×edge` 框的图（竖屏视频是 270×480），
   不要再 `resize({width: edge, height: edge})` 拉成正方形，那样人脸会被压扁。
   卡片用 `object-cover` 裁切，那是裁不是压。
