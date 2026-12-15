@@ -8,7 +8,7 @@ Electron 主进程拉起 `server.py`（本地 HTTP），React 前端 fetch 它�
 不用固定入口，改到哪块就跑哪块：
 
 ```bat
-.venv\Scripts\python.exe -m unittest discover -s tests -q   :: 后端 / 数据层改动（57 项）
+.venv\Scripts\python.exe -m unittest discover -s tests -q   :: 后端 / 数据层改动
 .venv\Scripts\python.exe server.py --self-check             :: 不开端口的数据层冒烟
 cd ui && npm run build                                      :: 前端改动，产物在 ui/dist
 ```
@@ -39,7 +39,7 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 | `ui/electron/preload.cjs` | 暴露 `window.dsh.thumb` / `warmThumbs` / `warmStatus` |
 | `ui/src/App.tsx` | 主界面（顶栏/侧栏/作品表/任务表/日志，~870 行） |
 | `ui/src/Library.tsx` | 资料库页（作品/作者卡片、封面、详情弹层、`VirtualGrid` 窗口化滚动） |
-| `tests/` | 62 项单元测试 |
+| `tests/` | 单元测试 |
 
 ## 不变量
 
@@ -64,7 +64,7 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 ## 坑
 
 查法：`rg "症状词" docs/pits/` —— 文件名就是结论，**没有索引表要维护**；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
-新增坑：写 `docs/pits/NNNN-结论.md`（从 `docs/_template.md` 拷四行抬头）；**不要写回本文件**。
+新增坑：写 `docs/pits/NNNN-结论.md`（从 `docs/_template.md` 拷两行抬头：何时读 / 关键词）；**不要写回本文件**。
 
 ## 待办
 
