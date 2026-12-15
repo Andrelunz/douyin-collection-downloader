@@ -3,9 +3,9 @@
 Python 3.11 后端 + Electron/React/Tailwind 界面。界面是独立窗口，所有活都由 Python 干：
 Electron 主进程拉起 `server.py`（本地 HTTP），React 前端 fetch 它。
 
-## 判据（改完验一次）
+## 判据
 
-不用固定入口，改到哪块就跑哪块：
+改到哪块就跑哪块：
 
 ```bat
 .venv\Scripts\python.exe -m unittest discover -s tests -q   :: 后端 / 数据层改动
@@ -63,8 +63,8 @@ PowerShell 会把 unittest 的 stderr 记成 `[exit code: 1]`，要看输出里�
 
 ## 坑
 
-查法：`rg "症状词" docs/pits/` —— 文件名就是结论，**没有索引表要维护**；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
-新增坑：写 `docs/pits/NNNN-结论.md`（从 `docs/_template.md` 拷两行抬头：何时读 / 关键词）；**不要写回本文件**。
+查法：`rg "症状词" docs/pits/` —— 文件名就是结论；全文一坑一文件，在 `docs/pits/NNNN-结论.md`。
+新增坑：写 `docs/pits/NNNN-结论.md`（模板见 `docs/_template.md`）；**不要写回本文件**。
 
 ## 待办
 
