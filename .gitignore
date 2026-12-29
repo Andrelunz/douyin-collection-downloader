@@ -19,6 +19,9 @@ __pycache__/
 ui/node_modules/
 ui/dist/
 
+# 打包发行产物
+release/
+
 # Editors / OS
 .vscode/
 .idea/

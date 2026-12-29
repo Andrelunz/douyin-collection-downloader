@@ -12,9 +12,21 @@ const {
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 
+// 本应用仅访问本地 127.0.0.1 后端，禁用系统代理避免本地接口被拦截
+app.commandLine.appendSwitch("no-proxy-server");
+
+if (process.argv.includes("--thumb-worker")) {
+  require("./thumb-worker.cjs");
+  return;
+}
+
+const isPackaged = app.isPackaged;
 const here = __dirname;
-const projectRoot = path.resolve(here, "..", "..");
 const uiRoot = path.resolve(here, "..");
+const projectRoot = isPackaged
+  ? path.dirname(process.execPath)
+  : path.resolve(here, "..", "..");
+const bundledServer = path.join(process.resourcesPath, "backend", "server.exe");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "";
 
 /** .venv 里的 pythonw（无控制台窗口）；找不到就退回 python.exe */
@@ -139,16 +151,15 @@ function startThumbWorker() {
   if (thumbWorker && !thumbWorker.killed) return;
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  thumbWorker = spawn(
-    process.execPath,
-    [path.join(here, "thumb-worker.cjs"), String(serverPort)],
-    {
-      cwd: projectRoot,
-      stdio: ["ignore", "ignore", "pipe"],
-      windowsHide: true,
-      env,
-    },
-  );
+  const workerArgs = isPackaged
+    ? ["--thumb-worker", `--port=${serverPort}`]
+    : [path.join(here, "thumb-worker.cjs"), `--port=${serverPort}`];
+  thumbWorker = spawn(process.execPath, workerArgs, {
+    cwd: projectRoot,
+    stdio: ["ignore", "ignore", "pipe"],
+    windowsHide: true,
+    env,
+  });
   thumbWorker.stderr.on("data", (chunk) => process.stderr.write(chunk));
   thumbWorker.on("exit", () => {
     thumbWorker = null;
@@ -195,20 +206,42 @@ ipcMain.handle("warm-status", async () => {
 });
 
 function startServer() {
-  const python = pythonPath();
-  if (!existsSync(python)) {
-    dialog.showErrorBox(
-      "找不到 Python 环境",
-      `没有找到 ${python}\n请在项目根目录执行：\n  uv venv --python 3.11 .venv\n  uv pip install --python .venv\\Scripts\\python.exe -r requirements.txt`,
-    );
-    app.quit();
-    return;
+  let command = "";
+  let args = [];
+  const env = {
+    ...process.env,
+    DOUYIN_APP_DIR: projectRoot,
+    NO_PROXY: "*",
+    no_proxy: "*",
+  };
+
+  if (isPackaged) {
+    if (!existsSync(bundledServer)) {
+      dialog.showErrorBox("缺少后端程序", `没有找到 ${bundledServer}\n请确认完整解压发行包后再运行。`);
+      app.quit();
+      return;
+    }
+    command = bundledServer;
+    args = ["--port", "0"];
+  } else {
+    const python = pythonPath();
+    if (!existsSync(python)) {
+      dialog.showErrorBox(
+        "找不到 Python 环境",
+        `没有找到 ${python}\n请在项目根目录执行：\n  uv venv --python 3.11 .venv\n  uv pip install --python .venv\\Scripts\\python.exe -r requirements.txt`,
+      );
+      app.quit();
+      return;
+    }
+    command = python;
+    args = [path.join(projectRoot, "server.py"), "--port", "0"];
   }
 
-  server = spawn(python, [path.join(projectRoot, "server.py"), "--port", "0"], {
+  server = spawn(command, args, {
     cwd: projectRoot,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
+    env,
   });
 
   let buffered = "";

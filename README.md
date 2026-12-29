@@ -60,7 +60,15 @@
 
 ## 安装与使用
 
-仅支持 Windows 10/11。首次使用：
+仅支持 Windows 10/11（需已安装 Chrome 或 Edge 浏览器）。
+
+### 方式一：免安装绿色版（推荐）
+
+1. 在 GitHub [Releases](../../releases) 下载 `douyin-collection-downloader-v*-win-x64.zip` 并解压到任意目录（不要放在 `C:\Program Files` 等只读目录）。
+2. 直接双击 **`douyin-downloader.exe`** 启动，无需安装 Python 或 Node.js。
+3. 首次刷新收藏夹或下载时，在弹出的浏览器窗口中扫码登录抖音；之后会复用目录内的 `browser_data/`，下载文件与状态库同样保存在程序目录旁（`下载/`、`data/`）。
+
+### 方式二：从源码运行
 
 1. 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；也可以在 PowerShell 中执行 `winget install --id=astral-sh.uv -e`。
 2. 下载并解压本项目，在项目根目录建环境、装依赖：

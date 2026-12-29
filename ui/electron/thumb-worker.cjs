@@ -13,11 +13,14 @@ const {
 const path = require("node:path");
 
 const here = __dirname;
-const projectRoot = path.resolve(here, "..", "..");
+const projectRoot = app.isPackaged
+  ? path.dirname(process.execPath)
+  : path.resolve(here, "..", "..");
 const thumbsDir = path.join(projectRoot, "data", "thumbs");
 const queueDir = path.join(projectRoot, "data", "thumb_queue");
 const statusFile = path.join(projectRoot, "data", "thumb_status.json");
-const serverPort = Number(process.argv[2]) || 0;
+const portArg = process.argv.find((arg) => arg.startsWith("--port="));
+const serverPort = Number(portArg ? portArg.slice(7) : process.argv[2]) || 0;
 const EDGE = 480;
 const MAX_ATTEMPTS = 8;
 
@@ -59,6 +62,7 @@ function writeStatus() {
     updated: Date.now(),
   };
   try {
+    mkdirSync(path.dirname(statusFile), { recursive: true });
     writeFileSync(statusFile, JSON.stringify(status), "utf8");
   } catch {
     /* 状态写不进去不影响抽帧 */

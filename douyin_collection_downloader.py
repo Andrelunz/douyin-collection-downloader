@@ -23,7 +23,16 @@ from downloader_core import (
 )
 from reorganizer import merge_collection_dirs, reorganize_by_author
 
-APP_DIR = Path(__file__).resolve().parent
+def _resolve_app_dir() -> Path:
+    override = os.environ.get("DOUYIN_APP_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+APP_DIR = _resolve_app_dir()
 PROFILE_DIR = APP_DIR / "browser_data"
 OUTPUT_BASE = APP_DIR / "下载"
 STATE_PATH = APP_DIR / "data" / "download_state.sqlite3"

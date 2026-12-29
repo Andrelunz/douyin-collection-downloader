@@ -280,37 +280,42 @@ def select_collection(collections: Sequence[dict], query: str) -> dict:
     raise CollectionSelectionError(f"「{key}」匹配到多个收藏夹：{names}。请输入完整名称。")
 
 
+_STATE_INIT_LOCK = threading.Lock()
+
+
 class StateStore:
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._connection = sqlite3.connect(path, check_same_thread=False)
-        self._connection.execute("PRAGMA journal_mode=WAL")
-        self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS completed_works (
-                collection_id TEXT NOT NULL,
-                work_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                files_json TEXT NOT NULL,
-                completed_at INTEGER NOT NULL,
-                PRIMARY KEY (collection_id, work_id)
+        self._connection = sqlite3.connect(path, timeout=15.0, check_same_thread=False)
+        self._connection.execute("PRAGMA busy_timeout=15000")
+        with _STATE_INIT_LOCK:
+            self._connection.execute("PRAGMA journal_mode=WAL")
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS completed_works (
+                    collection_id TEXT NOT NULL,
+                    work_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    files_json TEXT NOT NULL,
+                    completed_at INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, work_id)
+                )
+                """
             )
-            """
-        )
-        self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS work_authors (
-                collection_id TEXT NOT NULL,
-                work_id TEXT NOT NULL,
-                author TEXT NOT NULL,
-                PRIMARY KEY (collection_id, work_id)
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS work_authors (
+                    collection_id TEXT NOT NULL,
+                    work_id TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    PRIMARY KEY (collection_id, work_id)
+                )
+                """
             )
-            """
-        )
-        self._connection.commit()
+            self._connection.commit()
 
     def close(self) -> None:
         with self._lock:
